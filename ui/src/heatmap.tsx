@@ -103,7 +103,8 @@ export default function HeatmapPlot(props: {
     const opts: uPlot.Options = {
       width: host.clientWidth || 800,
       height: props.height ?? 170,
-      padding: [6, 10, 0, 0],
+      // Keep the last time label inside the card at the right edge.
+      padding: [6, 42, 0, 0],
       scales: { x: { time: true }, y: { range: () => [y0, y1] } },
       ms: 1,
       series: [{}],

@@ -313,7 +313,9 @@ export default function Plot(props: PlotProps) {
     const opts: uPlot.Options = {
       width,
       height,
-      padding: [6, 10, 0, 0],
+      // Leave room for the final time tick; uPlot otherwise centers it on the
+      // right edge and clips half the label in full-width cards.
+      padding: [6, 42, 0, 0],
       scales: { x: { time: true }, y: { range: () => [y0, y1] } },
       ms: 1,
       series: seriesOpts,

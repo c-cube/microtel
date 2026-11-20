@@ -13,7 +13,7 @@ const fmtBytes = (v: number) => {
 };
 
 const formatter = (name: string) => {
-  if (/memory|bytes|heap/i.test(name)) return fmtBytes;
+  if (/memory|bytes|heap|_allocated\b/i.test(name)) return fmtBytes;
   if (/duration|latency/i.test(name)) return (v: number) => `${v < 10 ? v.toFixed(2) : Math.round(v)} ms`;
   if (/percent|ratio/i.test(name)) return (v: number) => `${v.toFixed(1)}%`;
   return (v: number) => fmtCount(v);
