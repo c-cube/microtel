@@ -477,6 +477,7 @@ fn points_gauge_averages_and_sum_takes_last_per_bucket() {
     );
     assert_eq!(g.lines.len(), 1);
     assert_eq!(g.lines[0].label, "service.name=svc-a");
+    assert_eq!(g.lines[0].service, "svc-a");
     assert_eq!(g.lines[0].y[0], Some(15.0));
     assert_eq!(g.lines[0].y[1], Some(30.0));
     assert_eq!(g.lines[0].y[2], None);
@@ -529,6 +530,8 @@ fn points_filter_by_service_and_sort_lines_by_label() {
     );
     let labels: Vec<&str> = all.lines.iter().map(|l| l.label.as_str()).collect();
     assert_eq!(labels, vec!["service.name=aaa", "service.name=zzz"]);
+    let services: Vec<&str> = all.lines.iter().map(|l| l.service.as_str()).collect();
+    assert_eq!(services, vec!["aaa", "zzz"]);
 
     let filtered = query::points(
         &store,
@@ -541,6 +544,54 @@ fn points_filter_by_service_and_sort_lines_by_label() {
     );
     assert_eq!(filtered.lines.len(), 1);
     assert_eq!(filtered.lines[0].label, "service.name=aaa");
+}
+
+#[test]
+fn points_include_resource_service_for_metric_labels() {
+    let (_dir, store) = store();
+    let (rh, resource) = res("svc-resource");
+    let hash = hash16(&AttrSet {
+        attributes: Vec::new(),
+        kind: MetricKind::Gauge as i32,
+        resource_hash: rh.to_vec(),
+        temporality: 0,
+    });
+    store
+        .apply_metrics(&metric_batch_res(
+            vec![(rh, resource)],
+            vec![series_row_res(
+                "resource.metric",
+                MetricKind::Gauge,
+                0,
+                hash,
+                rh,
+            )],
+            vec![PointRow {
+                name: "resource.metric".into(),
+                attr_hash: hash,
+                ymd: keys::ymd(ns(BASE_MS, 0)),
+                time_ns: ns(BASE_MS, 0),
+                value: dp(
+                    ns(BASE_MS, 0),
+                    otel_metrics::number_data_point::Value::AsInt(7),
+                ),
+            }],
+            Vec::new(),
+        ))
+        .unwrap();
+
+    let points = query::points(
+        &store,
+        "resource.metric",
+        BASE_MS,
+        BASE_MS + RANGE_MS,
+        &[],
+        query::SCAN_CAP,
+        None,
+    );
+    assert_eq!(points.lines.len(), 1);
+    assert_eq!(points.lines[0].label, "");
+    assert_eq!(points.lines[0].service, "svc-resource");
 }
 
 #[test]

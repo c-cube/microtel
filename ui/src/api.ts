@@ -33,6 +33,7 @@ export interface SeriesInfo {
 
 export interface Line {
   label: string;
+  service: string;
   y: (number | null)[];
 }
 

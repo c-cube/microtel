@@ -129,7 +129,7 @@ export default function HeatmapPlot(props: {
           size: 76,
           grid: { stroke: lineSoft, width: 1 },
           ticks: { show: false },
-          split: () => grid,
+          splits: () => grid,
           values: (_u, splits) => splits.map((v) => fmt(v)),
         },
       ],
@@ -140,19 +140,13 @@ export default function HeatmapPlot(props: {
             setCursor: (u) => {
               const left = u.cursor.left;
               const top = u.cursor.top;
-              if (
-                left == null ||
-                top == null ||
-                left < 0 ||
-                top < u.bbox.top ||
-                top > u.bbox.top + u.bbox.height
-              ) {
+              if (left == null || top == null || left < 0 || top < 0 || top > u.over.clientHeight) {
                 if (tip.style.display !== "none") tip.style.display = "none";
                 return;
               }
               const n = u.data[0].length;
-              const px = (i: number) => u.valToPos(u.data[0][i], "x", true);
-              const slot = n > 1 ? Math.abs(px(1) - px(0)) : u.bbox.width;
+              const px = (i: number) => u.valToPos(u.data[0][i], "x");
+              const slot = n > 1 ? Math.abs(px(1) - px(0)) : u.over.clientWidth;
               const col = Math.min(n - 1, Math.max(0, Math.round((left - px(0)) / (slot || 1))));
               const value = u.posToVal(top, "y");
               const row = rowAt(value);
@@ -167,11 +161,15 @@ export default function HeatmapPlot(props: {
               tip.innerHTML = html;
               tip.style.display = "block";
               const tipBox = tip.parentElement;
-              const flip = left > u.bbox.width - Math.min(300, tip.offsetWidth);
+              const overRect = u.over.getBoundingClientRect();
+              const tipRect = tipBox?.getBoundingClientRect();
+              const localLeft = left + (tipRect ? overRect.left - tipRect.left : 0);
+              const localTop = top + (tipRect ? overRect.top - tipRect.top : 0);
+              const flip = localLeft > (tipBox?.clientWidth ?? 800) - Math.min(300, tip.offsetWidth);
               const gap = 12;
               const maxLeft = Math.max(0, (tipBox?.clientWidth ?? 800) - tip.offsetWidth);
-              tip.style.left = `${Math.min(maxLeft, Math.max(0, flip ? left - tip.offsetWidth - gap : left + gap))}px`;
-              tip.style.top = `${Math.max(0, top - 12)}px`;
+              tip.style.left = `${Math.min(maxLeft, Math.max(0, flip ? localLeft - tip.offsetWidth - gap : localLeft + gap))}px`;
+              tip.style.top = `${Math.max(0, localTop - 12)}px`;
             },
           },
         },

@@ -30,7 +30,7 @@ function HeatmapCard(props: { name: string; from: number; to: number; svcs: stri
   const [heat, { refetch }] = createResource(query, (q) => heatmap(q));
   createEffect(on(() => props.tick, () => refetch(), { defer: true }));
 
-  const empty = () => !heat.loading && !(heat()?.bounds?.length > 0);
+  const empty = () => !heat.loading && !((heat()?.bounds?.length ?? 0) > 0);
 
   return (
     <section class="card mcard">
@@ -58,9 +58,14 @@ function MetricCard(props: { name: string; kind: string; from: number; to: numbe
   const [pts, { refetch }] = createResource(query, (q) => points(q));
   createEffect(on(() => props.tick, () => refetch(), { defer: true }));
 
+  const seriesLabel = (label: string, service: string) => {
+    const dimensions = label.split(" ").filter((attr) => attr && !attr.startsWith("service.name="));
+    const name = service && service !== "unknown" ? service : "unknown service";
+    return [name, dimensions.join(" ")].filter(Boolean).join(" · ");
+  };
   const lines = () =>
     (pts()?.lines ?? []).map((l) => ({
-      label: l.label.replace(/^service\.name=/, "").replace(/ .*/, ""),
+      label: seriesLabel(l.label, l.service),
       values: l.y,
     }));
   const empty = () => !pts.loading && lines().every((l) => l.values.every((v) => v == null));
@@ -172,11 +177,11 @@ function MetricsBody(props: {
         </select>
         <span class="lbl">{props.names.length} metrics</span>
         <select class="ctl" value="" aria-label="Add metric filter" onChange={(e) => { addName(e.currentTarget.value); e.currentTarget.value = ""; }}>
-          <option value="" disabled>filter metric…</option>
+          <option value="">filter metric…</option>
           <For each={props.allNames.filter((n) => !props.selectedNames.includes(n))}>{(n) => <option value={n}>{n}</option>}</For>
         </select>
         <select class="ctl" value="" aria-label="Add service filter" onChange={(e) => { addService(e.currentTarget.value); e.currentTarget.value = ""; }}>
-          <option value="" disabled>filter service…</option>
+          <option value="">filter service…</option>
           <For each={props.services.filter((s) => !props.svcs.includes(s))}>{(s) => <option value={s}>{s}</option>}</For>
         </select>
       </div>

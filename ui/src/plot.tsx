@@ -57,8 +57,10 @@ function segmentAt(u: uPlot, idx: number, y: number): number | undefined {
     if (!ser.show) continue;
     const value = (u.data[s]?.[idx] as number | null) ?? 0;
     if (value > 0) {
-      const yTop = u.valToPos(below + value, "y", true);
-      const yBot = u.valToPos(below, "y", true);
+      // Cursor coordinates are CSS pixels relative to the plot area; keep
+      // the scale positions in that same coordinate space.
+      const yTop = u.valToPos(below + value, "y");
+      const yBot = u.valToPos(below, "y");
       if (y >= yTop && y <= yBot) return s;
     }
     below += value;
@@ -170,15 +172,18 @@ export default function Plot(props: PlotProps) {
   };
 
   const positionTip = (u: uPlot) => {
-    const left = u.cursor.left ?? 0;
     const tipBox = tip.parentElement;
+    const overRect = u.over.getBoundingClientRect();
+    const tipRect = tipBox?.getBoundingClientRect();
+    const left = (u.cursor.left ?? 0) + (tipRect ? overRect.left - tipRect.left : 0);
+    const cursorTop = (u.cursor.top ?? 0) + (tipRect ? overRect.top - tipRect.top : 0);
     const gap = 12;
-    const flip = left > u.bbox.width - Math.min(300, tip.offsetWidth);
+    const flip = left > (tipBox?.clientWidth ?? box.clientWidth) - Math.min(300, tip.offsetWidth);
     const maxLeft = Math.max(0, (tipBox?.clientWidth ?? box.clientWidth) - tip.offsetWidth);
     const preferredLeft = flip ? left - tip.offsetWidth - gap : left + gap;
     const top = Math.min(
       Math.max(0, (tipBox?.clientHeight ?? box.clientHeight) - tip.offsetHeight),
-      Math.max(0, (u.cursor.top ?? 0) - 12),
+      Math.max(0, cursorTop - 12),
     );
     const nextLeft = `${Math.min(maxLeft, Math.max(0, preferredLeft))}px`;
     const nextTop = `${top}px`;
@@ -266,11 +271,11 @@ export default function Plot(props: PlotProps) {
         if (highlight.style.display !== "none") highlight.style.display = "none";
         return;
       }
-      const px = (i: number) => plot.valToPos(plot.data[0][i] as number, "x", true);
+      const px = (i: number) => plot.valToPos(plot.data[0][i] as number, "x");
       const slot = plot.data[0].length > 1
         ? Math.abs(px(1) - px(0))
-        : plot.bbox.width;
-      const left = px(nextIdx) - slot / 2 - plot.bbox.left;
+        : plot.under.clientWidth;
+      const left = px(nextIdx) - slot / 2;
       const width = `${slot}px`;
       const transform = `translateX(${left}px)`;
       if (highlight.style.width !== width) highlight.style.width = width;

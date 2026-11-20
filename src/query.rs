@@ -158,6 +158,7 @@ pub struct SeriesInfo {
 #[derive(Serialize)]
 pub struct Line {
     pub label: String,
+    pub service: String,
     pub y: Vec<Option<f64>>,
 }
 
@@ -700,6 +701,7 @@ pub fn series(store: &Store) -> Vec<SeriesInfo> {
 struct Acc {
     kind: MetricKind,
     label: String,
+    service: String,
     skip: bool,
     cells: Vec<Cell>,
 }
@@ -786,6 +788,7 @@ pub fn points(
                                 .join(" ")
                         })
                         .unwrap_or_default(),
+                    service: svc,
                     skip,
                     cells: vec![Cell::default(); n],
                 })
@@ -836,11 +839,12 @@ pub fn points(
                 .collect();
             Line {
                 label: acc.label,
+                service: acc.service,
                 y,
             }
         })
         .collect();
-    lines.sort_by(|a, b| a.label.cmp(&b.label));
+    lines.sort_by(|a, b| a.service.cmp(&b.service).then(a.label.cmp(&b.label)));
 
     Points {
         bucket_ms,
