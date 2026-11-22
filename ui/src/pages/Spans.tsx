@@ -2,6 +2,7 @@ import { For, Show, createEffect, createMemo, createResource, createSignal, on, 
 import { useSearchParams } from "@solidjs/router";
 import Plot, { palette } from "../plot";
 import { PRESETS, REFRESH, DEFAULT_RANGE_MS, TO_PAD_MS, svcsList, stringList, jsonStringList } from "../params";
+import { ErrorNote, safe } from "../resource";
 import { barchart, fmtCount, spanOptions, type GroupDimension } from "../api";
 
 const BUILTIN_GROUPS: GroupDimension[] = ["service", "name", "status"];
@@ -25,7 +26,8 @@ export default function Spans() {
   const spanNames = () => stringList(params.snames);
   const rf = () => Number(params.rf ?? 60_000);
   const optionsQuery = createMemo(() => new URLSearchParams({ from: String(fromMs()), to: String(toMs()) }).toString());
-  const [options] = createResource(optionsQuery, (q) => spanOptions(q));
+  const [optionsRes] = createResource(optionsQuery, (q) => spanOptions(q));
+  const options = safe(optionsRes);
 
   // Size the base histogram to 22px slots; the server adds about 20% more
   // buckets after snapping, making the displayed bars a little narrower.
@@ -69,7 +71,8 @@ export default function Spans() {
     if (n.length) q.set("snames", JSON.stringify(n));
     return q.toString();
   });
-  const [chart, { refetch }] = createResource(query, (q) => barchart(q));
+  const [chartRes, { refetch }] = createResource(query, (q) => barchart(q));
+  const chart = safe(chartRes);
 
   createEffect(
     on(rf, (m) => {
@@ -303,8 +306,15 @@ export default function Spans() {
         <Show
           when={chart() && totals().sum > 0}
           fallback={
-            <Show when={!chart.loading}>
-              <div class="empty">no spans in this range — try a wider window</div>
+            <Show
+              when={chartRes.error}
+              fallback={
+                <Show when={!chartRes.loading}>
+                  <div class="empty">no spans in this range — try a wider window</div>
+                </Show>
+              }
+            >
+              <ErrorNote error={chartRes.error} retry={refetch} />
             </Show>
           }
         >

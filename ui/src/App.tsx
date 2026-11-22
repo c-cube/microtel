@@ -1,6 +1,7 @@
 import { createEffect, createSignal, type ParentProps } from "solid-js";
 import { A, useLocation, useNavigate } from "@solidjs/router";
 import { cycleMode, mode } from "./theme";
+import { PageGuard } from "./resource";
 
 export default function Layout(props: ParentProps) {
   const loc = useLocation();
@@ -61,7 +62,9 @@ export default function Layout(props: ParentProps) {
         </button>
         </div>
       </header>
-      <main class="page">{props.children}</main>
+      <main class="page">
+        <PageGuard>{props.children}</PageGuard>
+      </main>
     </>
   );
 }

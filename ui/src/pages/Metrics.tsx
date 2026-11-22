@@ -3,6 +3,7 @@ import { useSearchParams } from "@solidjs/router";
 import Plot from "../plot";
 import HeatmapPlot from "../heatmap";
 import { PRESETS, REFRESH, DEFAULT_RANGE_MS, TO_PAD_MS, svcsList, stringList } from "../params";
+import { ErrorNote, safe } from "../resource";
 import { fmtCount, heatmap, points, series as fetchSeries } from "../api";
 
 const fmtBytes = (v: number) => {
@@ -27,10 +28,11 @@ function HeatmapCard(props: { name: string; from: number; to: number; svcs: stri
     if (props.svcs.length) q.set("svcs", JSON.stringify(props.svcs));
     return q.toString();
   });
-  const [heat, { refetch }] = createResource(query, (q) => heatmap(q));
+  const [heatRes, { refetch }] = createResource(query, (q) => heatmap(q));
+  const heat = safe(heatRes);
   createEffect(on(() => props.tick, () => refetch(), { defer: true }));
 
-  const empty = () => !heat.loading && !((heat()?.bounds?.length ?? 0) > 0);
+  const empty = () => !heatRes.loading && !((heat()?.bounds?.length ?? 0) > 0);
 
   return (
     <section class="card mcard">
@@ -41,7 +43,7 @@ function HeatmapCard(props: { name: string; from: number; to: number; svcs: stri
           <Show when={heat()?.truncated}> · capped</Show>
         </span>
       </div>
-      <Show when={!empty()} fallback={<Show when={!heat.loading}><div class="empty">no histograms in range</div></Show>}>
+      <Show when={!empty()} fallback={<Show when={heatRes.error} fallback={<Show when={!heatRes.loading}><div class="empty">no histograms in range</div></Show>}><ErrorNote error={heatRes.error} retry={refetch} /></Show>}>
         <HeatmapPlot heat={heat()!} fmt={props.fmt} height={170} sync="metrics" />
       </Show>
     </section>
@@ -55,7 +57,8 @@ function MetricCard(props: { name: string; kind: string; from: number; to: numbe
     if (props.svcs.length) q.set("svcs", JSON.stringify(props.svcs));
     return q.toString();
   });
-  const [pts, { refetch }] = createResource(query, (q) => points(q));
+  const [ptsRes, { refetch }] = createResource(query, (q) => points(q));
+  const pts = safe(ptsRes);
   createEffect(on(() => props.tick, () => refetch(), { defer: true }));
 
   const seriesLabel = (label: string, service: string) => {
@@ -68,7 +71,7 @@ function MetricCard(props: { name: string; kind: string; from: number; to: numbe
       label: seriesLabel(l.label, l.service),
       values: l.y,
     }));
-  const empty = () => !pts.loading && lines().every((l) => l.values.every((v) => v == null));
+  const empty = () => !ptsRes.loading && !ptsRes.error && lines().every((l) => l.values.every((v) => v == null));
 
   return (
     <section class="card mcard">
@@ -79,7 +82,7 @@ function MetricCard(props: { name: string; kind: string; from: number; to: numbe
           <Show when={pts()?.truncated}> · capped</Show>
         </span>
       </div>
-      <Show when={!empty()} fallback={<Show when={!pts.loading}><div class="empty">no points in range</div></Show>}>
+      <Show when={!empty()} fallback={<Show when={ptsRes.error} fallback={<Show when={!ptsRes.loading}><div class="empty">no points in range</div></Show>}><ErrorNote error={ptsRes.error} retry={refetch} /></Show>}>
         <Plot t={pts()?.t ?? []} series={lines()} fmt={fmt()} height={170} sync="metrics" />
       </Show>
     </section>
@@ -95,7 +98,8 @@ export default function Metrics() {
   const selectedNames = () => stringList(params.metrics ?? params.names);
   const rf = () => Number(params.rf ?? 60_000);
 
-  const [allSeries] = createResource(fetchSeries);
+  const [allSeriesRes] = createResource(fetchSeries);
+  const allSeries = safe(allSeriesRes);
   const allNames = () => [...new Set((allSeries() ?? []).map((s) => s.name))].sort();
   const names = () => selectedNames().length
     ? allNames().filter((name) => selectedNames().includes(name))

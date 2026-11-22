@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createResource, createSignal } from "solid-js";
 import { A, useParams, useSearchParams } from "@solidjs/router";
 import { palette } from "../plot";
+import { ErrorNote, safe } from "../resource";
 import { fmtDur, fmtWhen, trace, type TraceSpan } from "../api";
 
 const KIND = ["internal", "internal", "server", "client", "producer", "consumer"];
@@ -127,10 +128,12 @@ export default function Trace() {
   const params = useParams<{ traceId: string }>();
   const [search] = useSearchParams();
 
-  const [data] = createResource(
+  const [dataRes, { refetch }] = createResource(
     () => [params.traceId, search.at] as const,
     ([id, at]) => trace(id, at != null ? Number(at) : undefined),
   );
+
+  const data = safe(dataRes);
 
   // flat spans -> waterfall rows: children under parents, orphans adopted by
   // the root, start-sorted; a visited set keeps crafted cycles finite
@@ -250,15 +253,22 @@ export default function Trace() {
         </div>
 
         <Show
-          when={!data.loading}
+          when={!dataRes.loading}
           fallback={<progress class="progress is-small" max="100" style={{ margin: "16px" }} />}
         >
           <Show
             when={data() !== null && data() !== undefined}
             fallback={
+              <Show
+                when={dataRes.error}
+                fallback={
               <div class="empty">
                 trace not found — it may have aged out, or the <span class="mono">at</span> hint is off
               </div>
+                }
+              >
+                <ErrorNote error={dataRes.error} retry={refetch} />
+              </Show>
             }
           >
             <Show when={data()}>
