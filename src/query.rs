@@ -389,27 +389,45 @@ fn span_envelopes(store: &Store, pending: &[PendingSpan]) -> Vec<Option<SpanEnve
         .collect()
 }
 
-/// Reads `spans_by_time` rows, buffering span ids into batched lookups and
-/// handing `visit` one envelope per scanned span. Stops at `cap` scanned spans.
-fn scan_spans(
-    store: &Store,
-    seek: &[u8],
+/// Bounds of one `spans_by_time` scan.
+struct SpanScan {
+    /// Time-index key to seek to; already carries the first date and start.
+    seek: Vec<u8>,
     from_ns: u64,
     last_ymd: u32,
     to_ns: u64,
     cap: usize,
+    /// Resolve envelopes; chart paths that only count spans never need them.
     fetch: bool,
+}
+
+/// Reads `spans_by_time` rows, buffering span ids into batched lookups and
+/// handing `visit` one envelope per scanned span. Stops at `cap` scanned spans
+/// and reports whether the cap cut the scan short.
+fn scan_spans(
+    store: &Store,
+    scan: &SpanScan,
     visit: impl FnMut(PendingSpan, Option<SpanEnvelope>),
 ) -> bool {
+    let &SpanScan {
+        ref seek,
+        from_ns,
+        last_ymd,
+        to_ns,
+        cap,
+        fetch,
+    } = scan;
     let mut visit = visit;
     let mut truncated = false;
     let mut pending: Vec<PendingSpan> = Vec::with_capacity(LOOKUP_CHUNK);
     let mut scanned = 0usize;
     let mut flush = |pending: &mut Vec<PendingSpan>| {
-        let mut envelopes = fetch
-            .then(|| span_envelopes(store, pending))
-            .unwrap_or_default()
-            .into_iter();
+        let mut envelopes = if fetch {
+            span_envelopes(store, pending)
+        } else {
+            Vec::new()
+        }
+        .into_iter();
         for span in pending.iter() {
             visit(*span, envelopes.next().flatten());
         }
@@ -492,9 +510,15 @@ pub fn span_options(store: &Store, from_ms: u64, to_ms: u64, cap: usize) -> Span
             span_attributes.extend(attr_map(&span.attributes).into_keys());
         }
     };
-    scan_spans(
-        store, &seek, from_ns, last_ymd, to_ns, cap, true, &mut visit,
-    );
+    let scan = SpanScan {
+        seek,
+        from_ns,
+        last_ymd,
+        to_ns,
+        cap,
+        fetch: true,
+    };
+    scan_spans(store, &scan, &mut visit);
     SpanOptions {
         services: services.into_iter().take(500).collect(),
         names: names.into_iter().take(500).collect(),
@@ -635,16 +659,15 @@ pub fn barchart_grouped(
                 .or_insert_with(|| [hex(&span.trace_id), hex(&span.span_id)]);
         }
     };
-    let truncated = scan_spans(
-        store,
-        &seek,
+    let scan = SpanScan {
+        seek,
         from_ns,
         last_ymd,
         to_ns,
         cap,
-        need_labels,
-        &mut visit,
-    );
+        fetch: need_labels,
+    };
+    let truncated = scan_spans(store, &scan, &mut visit);
 
     // Fold beyond the top groups into `other`.
     let mut totals: Vec<(String, u64)> = counts
