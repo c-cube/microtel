@@ -252,7 +252,7 @@ export default function Trace() {
 
         <Show
           when={!dataRes.loading}
-          fallback={<progress class="progress is-small" max="100" style={{ margin: "16px" }} />}
+          fallback={<div class="empty">loading…</div>}
         >
           <Show
             when={data() !== null && data() !== undefined}
