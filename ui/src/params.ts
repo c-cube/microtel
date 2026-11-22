@@ -22,6 +22,21 @@ export const DEFAULT_RANGE_MS = 3_600_000;
 // the newest bucket stays visible with a small right pad
 export const TO_PAD_MS = 60_000;
 
+export const presetOf = (fromMs: number, toMs: number) =>
+  PRESETS.find(([, ms]) => {
+    const w = toMs - fromMs;
+    return Math.abs(w - TO_PAD_MS - ms) < 2000 || Math.abs(w - ms) < 2000;
+  })?.[0];
+
+// Window for a refresh tick: a preset range that still ends near now slides
+// forward with the clock; anything else (custom or historical) stays put.
+export function slidWindow(fromMs: number, toMs: number, refreshMs: number): { from: number; to: number } | null {
+  const name = presetOf(fromMs, toMs);
+  if (!name || toMs < Date.now() - 2 * refreshMs - TO_PAD_MS) return null;
+  const ms = PRESETS.find(([n]) => n === name)![1];
+  return { from: Date.now() - ms, to: Date.now() + TO_PAD_MS };
+}
+
 export function svcsList(raw: unknown): string[] {
   return stringList(raw);
 }

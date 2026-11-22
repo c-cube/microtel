@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createMemo, createResource, createSignal, on, onCleanup, onMount } from "solid-js";
 import { useSearchParams } from "@solidjs/router";
 import Plot, { palette } from "../plot";
-import { PRESETS, REFRESH, DEFAULT_RANGE_MS, TO_PAD_MS, svcsList, stringList, jsonStringList } from "../params";
+import { PRESETS, REFRESH, DEFAULT_RANGE_MS, TO_PAD_MS, presetOf, slidWindow, svcsList, stringList, jsonStringList } from "../params";
 import { ErrorNote, safe } from "../resource";
 import { barchart, fmtCount, spanOptions, type GroupDimension } from "../api";
 
@@ -77,7 +77,11 @@ export default function Spans() {
   createEffect(
     on(rf, (m) => {
       if (!m) return;
-      const id = setInterval(refetch, m);
+      const id = setInterval(() => {
+        const w = slidWindow(fromMs(), toMs(), m);
+        if (w) setParams(w, { replace: true });
+        else void refetch();
+      }, m);
       onCleanup(() => clearInterval(id));
     }),
   );
@@ -85,7 +89,7 @@ export default function Spans() {
   const setRange = (ms: number) =>
     setParams({ from: Date.now() - ms, to: Date.now() + TO_PAD_MS }, { replace: true });
 
-  const activePreset = () => PRESETS.find(([, ms]) => Math.abs(toMs() - fromMs() - ms) < 1000)?.[0];
+  const activePreset = () => presetOf(fromMs(), toMs());
 
   const findExemplar = (idx: number, label: string) => {
     const c = chart();

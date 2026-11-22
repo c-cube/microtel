@@ -2,7 +2,7 @@ import { For, Show, createEffect, createMemo, createResource, createSignal, on, 
 import { useSearchParams } from "@solidjs/router";
 import Plot from "../plot";
 import HeatmapPlot from "../heatmap";
-import { PRESETS, REFRESH, DEFAULT_RANGE_MS, TO_PAD_MS, svcsList, stringList } from "../params";
+import { PRESETS, REFRESH, DEFAULT_RANGE_MS, TO_PAD_MS, presetOf, slidWindow, svcsList, stringList } from "../params";
 import { ErrorNote, safe } from "../resource";
 import { fmtCount, heatmap, points, series as fetchSeries } from "../api";
 
@@ -134,13 +134,16 @@ function MetricsBody(props: {
       () => props.rf,
       (m) => {
         if (!m) return;
-        const id = setInterval(() => setTick((n) => n + 1), m);
+        const id = setInterval(() => {
+          const w = slidWindow(props.fromMs, props.toMs, m);
+          if (w) props.setParams(w, { replace: true });
+          else setTick((n) => n + 1);
+        }, m);
         onCleanup(() => clearInterval(id));
       },
     ),
   );
-  const span = () => props.toMs - props.fromMs;
-  const activePreset = () => PRESETS.find(([, ms]) => Math.abs(span() - TO_PAD_MS - ms) < 2000 || Math.abs(span() - ms) < 2000)?.[0];
+  const activePreset = () => presetOf(props.fromMs, props.toMs);
   const setRange = (ms: number) =>
     props.setParams({ from: Date.now() - ms, to: Date.now() + TO_PAD_MS }, { replace: true });
   const addName = (name: string) => {
