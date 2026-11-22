@@ -398,6 +398,7 @@ fn scan_spans(
     last_ymd: u32,
     to_ns: u64,
     cap: usize,
+    fetch: bool,
     visit: impl FnMut(PendingSpan, Option<SpanEnvelope>),
 ) -> bool {
     let mut visit = visit;
@@ -405,7 +406,10 @@ fn scan_spans(
     let mut pending: Vec<PendingSpan> = Vec::with_capacity(LOOKUP_CHUNK);
     let mut scanned = 0usize;
     let mut flush = |pending: &mut Vec<PendingSpan>| {
-        let mut envelopes = span_envelopes(store, pending).into_iter();
+        let mut envelopes = fetch
+            .then(|| span_envelopes(store, pending))
+            .unwrap_or_default()
+            .into_iter();
         for span in pending.iter() {
             visit(*span, envelopes.next().flatten());
         }
@@ -488,7 +492,9 @@ pub fn span_options(store: &Store, from_ms: u64, to_ms: u64, cap: usize) -> Span
             span_attributes.extend(attr_map(&span.attributes).into_keys());
         }
     };
-    scan_spans(store, &seek, from_ns, last_ymd, to_ns, cap, &mut visit);
+    scan_spans(
+        store, &seek, from_ns, last_ymd, to_ns, cap, true, &mut visit,
+    );
     SpanOptions {
         services: services.into_iter().take(500).collect(),
         names: names.into_iter().take(500).collect(),
@@ -629,7 +635,16 @@ pub fn barchart_grouped(
                 .or_insert_with(|| [hex(&span.trace_id), hex(&span.span_id)]);
         }
     };
-    let truncated = scan_spans(store, &seek, from_ns, last_ymd, to_ns, cap, &mut visit);
+    let truncated = scan_spans(
+        store,
+        &seek,
+        from_ns,
+        last_ymd,
+        to_ns,
+        cap,
+        need_labels,
+        &mut visit,
+    );
 
     // Fold beyond the top groups into `other`.
     let mut totals: Vec<(String, u64)> = counts
