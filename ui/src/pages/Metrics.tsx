@@ -3,7 +3,7 @@ import { useSearchParams } from "@solidjs/router";
 import Plot from "../plot";
 import HeatmapPlot from "../heatmap";
 import { PRESETS, REFRESH, DEFAULT_RANGE_MS, TO_PAD_MS, numParam, presetOf, slidWindow, svcsList, stringList } from "../params";
-import { ErrorNote, safe } from "../resource";
+import { ErrorNote, Lazy, safe } from "../resource";
 import { fmtCount, heatmap, points, series as fetchSeries } from "../api";
 
 const fmtBytes = (v: number) => {
@@ -202,7 +202,11 @@ function MetricsBody(props: {
       <Show when={props.names.length > 0} fallback={<div class="empty">{props.allNames.length ? "no metrics match these filters" : "no metrics ingested yet"}</div>}>
         <div class="mgrid">
           <For each={props.names}>
-            {(n) => <Show when={!isHistogram(props.kindOf(n))} fallback={<HeatmapCard name={n} from={props.fromMs} to={props.toMs} svcs={props.svcs} tick={tick()} fmt={formatter(n)} />}><MetricCard name={n} kind={props.kindOf(n)} from={props.fromMs} to={props.toMs} svcs={props.svcs} tick={tick()} /></Show>}
+            {(n) => (
+              <Lazy>
+                <Show when={!isHistogram(props.kindOf(n))} fallback={<HeatmapCard name={n} from={props.fromMs} to={props.toMs} svcs={props.svcs} tick={tick()} fmt={formatter(n)} />}><MetricCard name={n} kind={props.kindOf(n)} from={props.fromMs} to={props.toMs} svcs={props.svcs} tick={tick()} /></Show>
+              </Lazy>
+            )}
           </For>
         </div>
       </Show>

@@ -538,6 +538,7 @@ button.chip-clear:hover { color: var(--ink-2); border-color: var(--muted); }
 
 .link { color: var(--brand); text-decoration: none; }
 .link:hover { text-decoration: underline; }
+.lazy { min-height: 250px; }
 .err { color: var(--danger); }
 button.link { background: none; border: 0; padding: 0; font: inherit; cursor: pointer; }
 .mono { font-family: var(--mono); }
