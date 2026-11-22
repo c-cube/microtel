@@ -598,7 +598,7 @@ for (const name of Object.values(S)) {
 	const heap = [];
 	const conns = [];
 	const hist = [];
-	let expoHist = null;
+	const expoHist = [];
 	const declines = [];
 	let counter = 0;
 	let heapNow = rand(220, 340);
