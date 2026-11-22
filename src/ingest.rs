@@ -163,34 +163,37 @@ async fn metrics_inner(app: &App, headers: &HeaderMap, body: Bytes) -> Response 
         let resource_field = resource_field(&resource);
         for sm in rm.scope_metrics {
             for m in sm.metrics {
-                let name = &m.name;
+                let name: Arc<str> = m.name.into();
                 match m.data {
                     Some(Data::Gauge(g)) => {
                         let mut sink = MetricSink::new(
                             &mut batch,
                             &mut series_rows,
+                            name.clone(),
                             &resource_field,
                             rh,
                             MetricKind::Gauge,
                             Temporality::Unspecified,
                         );
-                        seen += sink.numbers(name, g.data_points);
+                        seen += sink.numbers(g.data_points);
                     }
                     Some(Data::Sum(s)) => {
                         let mut sink = MetricSink::new(
                             &mut batch,
                             &mut series_rows,
+                            name.clone(),
                             &resource_field,
                             rh,
                             MetricKind::Sum,
                             temporality_of(s.aggregation_temporality),
                         );
-                        seen += sink.numbers(name, s.data_points);
+                        seen += sink.numbers(s.data_points);
                     }
                     Some(Data::Histogram(h)) => {
                         let mut sink = MetricSink::new(
                             &mut batch,
                             &mut series_rows,
+                            name.clone(),
                             &resource_field,
                             rh,
                             MetricKind::Histogram,
@@ -198,13 +201,14 @@ async fn metrics_inner(app: &App, headers: &HeaderMap, body: Bytes) -> Response 
                         );
                         for dp in h.data_points {
                             hists_seen += 1;
-                            sink.hist(name, &dp.attributes, dp.time_unix_nano, dp.encode_to_vec());
+                            sink.hist(&dp.attributes, dp.time_unix_nano, dp.encode_to_vec());
                         }
                     }
                     Some(Data::ExponentialHistogram(h)) => {
                         let mut sink = MetricSink::new(
                             &mut batch,
                             &mut series_rows,
+                            name.clone(),
                             &resource_field,
                             rh,
                             MetricKind::ExponentialHistogram,
@@ -212,7 +216,7 @@ async fn metrics_inner(app: &App, headers: &HeaderMap, body: Bytes) -> Response 
                         );
                         for dp in h.data_points {
                             hists_seen += 1;
-                            sink.hist(name, &dp.attributes, dp.time_unix_nano, dp.encode_to_vec());
+                            sink.hist(&dp.attributes, dp.time_unix_nano, dp.encode_to_vec());
                         }
                     }
                     _ => {
@@ -315,6 +319,8 @@ fn temporality_of(aggregation: i32) -> Temporality {
 /// Per-metric accumulators sharing one resource-derived series identity.
 struct MetricSink<'a> {
     batch: &'a mut MetricBatch,
+    /// Metric name, shared by every row this sink pushes.
+    name: Arc<str>,
     /// Series rows nested by metric name, so the per-datapoint lookup keys on the hash only.
     series: &'a mut HashMap<String, HashMap<[u8; keys::HASH_LEN], SeriesRow>>,
     /// Tag-2 field bytes of the exporting resource, encoded once per request.
@@ -330,6 +336,7 @@ impl<'a> MetricSink<'a> {
     fn new(
         batch: &'a mut MetricBatch,
         series: &'a mut HashMap<String, HashMap<[u8; keys::HASH_LEN], SeriesRow>>,
+        name: Arc<str>,
         resource_field: &'a [u8],
         resource_hash: [u8; keys::HASH_LEN],
         kind: MetricKind,
@@ -337,6 +344,7 @@ impl<'a> MetricSink<'a> {
     ) -> MetricSink<'a> {
         MetricSink {
             batch,
+            name,
             series,
             resource_field,
             resource_hash,
@@ -347,9 +355,10 @@ impl<'a> MetricSink<'a> {
     }
 
     /// Datapoint attrs plus the exporting resource; inserts the series row on first sight.
-    fn series_id(&mut self, name: &str, attributes: &AttrKeyValues) -> [u8; keys::HASH_LEN] {
+    fn series_id(&mut self, attributes: &AttrKeyValues) -> [u8; keys::HASH_LEN] {
         identity_fields(attributes, self.resource_field, &mut self.scratch);
         let attr_hash = hash_bytes(&self.scratch);
+        let name = self.name.as_ref();
         let by_hash = match self.series.get_mut(name) {
             Some(by_hash) => by_hash,
             None => self.series.entry(name.to_string()).or_default(),
@@ -370,12 +379,12 @@ impl<'a> MetricSink<'a> {
         attr_hash
     }
 
-    fn numbers(&mut self, name: &str, dps: Vec<NumberDataPoint>) -> u64 {
+    fn numbers(&mut self, dps: Vec<NumberDataPoint>) -> u64 {
         let n = dps.len() as u64;
         for dp in dps {
-            let attr_hash = self.series_id(name, &dp.attributes);
+            let attr_hash = self.series_id(&dp.attributes);
             self.batch.points.push(PointRow {
-                name: name.to_string(),
+                name: self.name.clone(),
                 attr_hash,
                 ymd: keys::ymd(dp.time_unix_nano),
                 time_ns: dp.time_unix_nano,
@@ -385,10 +394,10 @@ impl<'a> MetricSink<'a> {
         n
     }
 
-    fn hist(&mut self, name: &str, attributes: &AttrKeyValues, time_ns: u64, value: Vec<u8>) {
-        let attr_hash = self.series_id(name, attributes);
+    fn hist(&mut self, attributes: &AttrKeyValues, time_ns: u64, value: Vec<u8>) {
+        let attr_hash = self.series_id(attributes);
         self.batch.histograms.push(HistRow {
-            name: name.to_string(),
+            name: self.name.clone(),
             attr_hash,
             ymd: keys::ymd(time_ns),
             time_ns,

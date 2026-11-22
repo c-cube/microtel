@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use rocksdb::{
     BlockBasedOptions, Cache, ColumnFamilyDescriptor, DB, DBCompressionType, Direction,
@@ -72,7 +73,8 @@ pub struct SpanBatch {
 
 /// Row inserted into `points`.
 pub struct PointRow {
-    pub name: String,
+    /// Shared with every other point of the series.
+    pub name: Arc<str>,
     pub attr_hash: [u8; keys::HASH_LEN],
     /// YYYYMMDD date prefix for purge.
     pub ymd: u32,
@@ -90,7 +92,8 @@ pub struct SeriesRow {
 
 /// Row inserted into `histograms`; same key layout as [`PointRow`].
 pub struct HistRow {
-    pub name: String,
+    /// Shared with every other point of the series.
+    pub name: Arc<str>,
     pub attr_hash: [u8; keys::HASH_LEN],
     /// YYYYMMDD date prefix for purge.
     pub ymd: u32,
