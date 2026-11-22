@@ -40,15 +40,17 @@ const ALL_CFS: [&str; 8] = [
 /// Column families that hold the bulk rows; the rest are small metadata maps.
 const DATA_CFS: [&str; 4] = [CF_SPAN_TRACE, CF_SPAN_TIME, CF_POINTS, CF_HISTOGRAMS];
 
-/// Block cache shared by every column family; point lookups dominate the read path.
-const BLOCK_CACHE_BYTES: usize = 128 * 1024 * 1024;
-const DATA_WRITE_BUFFER_BYTES: usize = 64 * 1024 * 1024;
-const META_WRITE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+/// Memory budget, sized so the server fits a 50 MiB container: RocksDB ignores
+/// cgroup limits, so these constants are the ceiling. Block cache is shared by
+/// every column family and also holds the indexes and filters.
+const BLOCK_CACHE_BYTES: usize = 8 * 1024 * 1024;
+const DATA_WRITE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
+const META_WRITE_BUFFER_BYTES: usize = 1024 * 1024;
 /// Ceiling on all memtables together, so the per-CF buffers above cannot add up.
-const DB_WRITE_BUFFER_BYTES: usize = 256 * 1024 * 1024;
-const MAX_TOTAL_WAL_BYTES: u64 = 512 * 1024 * 1024;
+const DB_WRITE_BUFFER_BYTES: usize = 12 * 1024 * 1024;
+const MAX_TOTAL_WAL_BYTES: u64 = 64 * 1024 * 1024;
 /// Flushes, compactions and the purge's range deletes run on separate threads.
-const MAX_BACKGROUND_JOBS: i32 = 4;
+const MAX_BACKGROUND_JOBS: i32 = 2;
 
 /// rocksdb 0.23 does not re-export a Result alias.
 pub type DbResult<T> = std::result::Result<T, rocksdb::Error>;
