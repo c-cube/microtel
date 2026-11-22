@@ -2,7 +2,7 @@ import { For, Show, createEffect, createMemo, createResource, createSignal, on, 
 import { useSearchParams } from "@solidjs/router";
 import Plot from "../plot";
 import HeatmapPlot from "../heatmap";
-import { PRESETS, REFRESH, DEFAULT_RANGE_MS, TO_PAD_MS, presetOf, slidWindow, svcsList, stringList } from "../params";
+import { PRESETS, REFRESH, DEFAULT_RANGE_MS, TO_PAD_MS, numParam, presetOf, slidWindow, svcsList, stringList } from "../params";
 import { ErrorNote, safe } from "../resource";
 import { fmtCount, heatmap, points, series as fetchSeries } from "../api";
 
@@ -92,11 +92,11 @@ function MetricCard(props: { name: string; kind: string; from: number; to: numbe
 export default function Metrics() {
   const [params, setParams] = useSearchParams();
 
-  const fromMs = () => Number(params.from ?? Date.now() - DEFAULT_RANGE_MS);
-  const toMs = () => Number(params.to ?? Date.now() + TO_PAD_MS);
+  const fromMs = () => numParam(params.from, Date.now() - DEFAULT_RANGE_MS);
+  const toMs = () => numParam(params.to, Date.now() + TO_PAD_MS);
   const svcs = () => svcsList(params.svcs);
   const selectedNames = () => stringList(params.metrics ?? params.names);
-  const rf = () => Number(params.rf ?? 60_000);
+  const rf = () => numParam(params.rf, 60_000);
 
   const [allSeriesRes] = createResource(fetchSeries);
   const allSeries = safe(allSeriesRes);

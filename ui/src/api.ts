@@ -93,6 +93,8 @@ export interface TraceSpan {
   status_message: string;
   start_ns: number;
   end_ns: number;
+  /** start relative to the earliest span (start_ns exceeds 2^53) */
+  offset_ns: number;
   duration_ns: number;
   attrs: Record<string, string>;
 }
@@ -105,15 +107,18 @@ export const trace = (id: string, at?: number) =>
 
 export function fmtDur(ns: number): string {
   if (ns < 1_000) return `${ns}ns`;
-  if (ns < 1_000_000) return `${Math.round(ns / 1_000)}\u00b5s`;
-  if (ns < 1_000_000_000) return `${(ns / 1_000_000).toFixed(1)}ms`;
-  const s = ns / 1_000_000_000;
+  const us = Math.round(ns / 1_000);
+  if (us < 1_000) return `${us}\u00b5s`;
+  const ms = Math.round(ns / 100_000) / 10;
+  if (ms < 1_000) return `${ms.toFixed(1)}ms`;
+  const s = Math.round(ns / 10_000_000) / 100;
   if (s < 60) return `${s.toFixed(2)}s`;
-  return `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
+  const total = Math.round(s);
+  return `${Math.floor(total / 60)}m ${total % 60}s`;
 }
 
 export function fmtCount(v: number): string {
-  if (Math.abs(v) >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+  if (Math.abs(v) >= 999_950) return `${(v / 1_000_000).toFixed(1)}M`;
   if (Math.abs(v) >= 1_000) return `${(v / 1_000).toFixed(1)}k`;
   return String(v);
 }

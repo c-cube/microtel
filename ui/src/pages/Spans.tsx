@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createMemo, createResource, createSignal, on, onCleanup, onMount } from "solid-js";
 import { useSearchParams } from "@solidjs/router";
 import Plot, { palette } from "../plot";
-import { PRESETS, REFRESH, DEFAULT_RANGE_MS, TO_PAD_MS, presetOf, slidWindow, svcsList, stringList, jsonStringList } from "../params";
+import { PRESETS, REFRESH, DEFAULT_RANGE_MS, TO_PAD_MS, numParam, presetOf, slidWindow, svcsList, stringList, jsonStringList } from "../params";
 import { ErrorNote, safe } from "../resource";
 import { barchart, fmtCount, spanOptions, type GroupDimension } from "../api";
 
@@ -15,8 +15,8 @@ const validGroup = (s: string): s is GroupDimension => {
 export default function Spans() {
   const [params, setParams] = useSearchParams();
 
-  const fromMs = () => Number(params.from ?? Date.now() - DEFAULT_RANGE_MS);
-  const toMs = () => Number(params.to ?? Date.now() + TO_PAD_MS);
+  const fromMs = () => numParam(params.from, Date.now() - DEFAULT_RANGE_MS);
+  const toMs = () => numParam(params.to, Date.now() + TO_PAD_MS);
   const groups = (): GroupDimension[] => {
     const legacyParam = typeof params.group === "string" ? params.group : undefined;
     const legacy = legacyParam === "none" ? [] : [legacyParam || "service"];
@@ -24,7 +24,7 @@ export default function Spans() {
   };
   const svcs = () => svcsList(params.svcs);
   const spanNames = () => stringList(params.snames);
-  const rf = () => Number(params.rf ?? 60_000);
+  const rf = () => numParam(params.rf, 60_000);
   const optionsQuery = createMemo(() => new URLSearchParams({ from: String(fromMs()), to: String(toMs()) }).toString());
   const [optionsRes] = createResource(optionsQuery, (q) => spanOptions(q));
   const options = safe(optionsRes);

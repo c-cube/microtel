@@ -201,6 +201,9 @@ pub struct TraceSpan {
     pub status_message: String,
     pub start_ns: u64,
     pub end_ns: u64,
+    /// Start relative to the earliest span; JSON numbers keep full precision here
+    /// while epoch nanoseconds do not survive a JS double.
+    pub offset_ns: u64,
     pub duration_ns: u64,
     pub attrs: BTreeMap<String, String>,
 }
@@ -272,6 +275,7 @@ pub fn trace(store: &Store, trace_id_hex: &str, at_ms: u64) -> Result<Vec<TraceS
                     .unwrap_or_default(),
                 start_ns: span.start_time_unix_nano,
                 end_ns: span.end_time_unix_nano,
+                offset_ns: 0,
                 duration_ns: span
                     .end_time_unix_nano
                     .saturating_sub(span.start_time_unix_nano),
@@ -287,6 +291,10 @@ pub fn trace(store: &Store, trace_id_hex: &str, at_ms: u64) -> Result<Vec<TraceS
             .cmp(&b.start_ns)
             .then_with(|| a.span_id.cmp(&b.span_id))
     });
+    let first = spans[0].start_ns;
+    for s in &mut spans {
+        s.offset_ns = s.start_ns - first;
+    }
     Ok(spans)
 }
 

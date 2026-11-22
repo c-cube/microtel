@@ -37,6 +37,12 @@ export function slidWindow(fromMs: number, toMs: number, refreshMs: number): { f
   return { from: Date.now() - ms, to: Date.now() + TO_PAD_MS };
 }
 
+// finite number from a URL param, else the fallback
+export const numParam = (raw: unknown, fallback: number): number => {
+  const n = typeof raw === "string" && raw !== "" ? Number(raw) : NaN;
+  return Number.isFinite(n) ? n : fallback;
+};
+
 export function svcsList(raw: unknown): string[] {
   return stringList(raw);
 }

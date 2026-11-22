@@ -2,6 +2,7 @@ import { For, Show, createMemo, createResource, createSignal } from "solid-js";
 import { A, useParams, useSearchParams } from "@solidjs/router";
 import { palette } from "../plot";
 import { ErrorNote, safe } from "../resource";
+import { numParam } from "../params";
 import { fmtDur, fmtWhen, trace, type TraceSpan } from "../api";
 
 const KIND = ["internal", "internal", "server", "client", "producer", "consumer"];
@@ -40,7 +41,6 @@ function ruler(ticks: number[], spanNs: number) {
 
 function RowView(props: {
   row: Row;
-  t0: number;
   spanNs: number;
   color: string;
   open: boolean;
@@ -49,7 +49,7 @@ function RowView(props: {
   onFold: () => void;
 }) {
   const s = () => props.row.span;
-  const left = () => ((s().start_ns - props.t0) / props.spanNs) * 100;
+  const left = () => (s().offset_ns / props.spanNs) * 100;
   const width = () => Math.max((s().duration_ns / props.spanNs) * 100, 0.35);
   const attrs = () => Object.entries(s().attrs);
 
@@ -130,7 +130,7 @@ export default function Trace() {
 
   const [dataRes, { refetch }] = createResource(
     () => [params.traceId, search.at] as const,
-    ([id, at]) => trace(id, at != null ? Number(at) : undefined),
+    ([id, at]) => trace(id, at != null ? numParam(at, Date.now()) : undefined),
   );
 
   const data = safe(dataRes);
@@ -153,7 +153,7 @@ export default function Trace() {
         roots.push(s);
       }
     }
-    const byStart = (a: TraceSpan, b: TraceSpan) => a.start_ns - b.start_ns;
+    const byStart = (a: TraceSpan, b: TraceSpan) => a.offset_ns - b.offset_ns;
     const out: Row[] = [];
     const seen = new Set<string>();
     const walk = (s: TraceSpan, depth: number) => {
@@ -168,9 +168,7 @@ export default function Trace() {
     return out;
   });
 
-  const t0 = () => (data() ?? []).reduce((m, s) => Math.min(m, s.start_ns), Infinity);
-  const t1 = () => Math.max((data() ?? []).reduce((m, s) => Math.max(m, s.end_ns), 0), t0() + 1);
-  const spanNs = () => Math.max(t1() - t0(), 1);
+  const spanNs = () => Math.max((data() ?? []).reduce((m, s) => Math.max(m, s.offset_ns + s.duration_ns), 1), 1);
 
   const services = createMemo(() => [...new Set((data() ?? []).map((s) => s.service))].sort());
   const colorOf = (svc: string) => palette()[Math.max(0, services().indexOf(svc)) % palette().length];
@@ -242,7 +240,7 @@ export default function Trace() {
               <span>spans</span>
             </div>
             <div class="stat">
-              <b>{data() ? fmtDur(t1() - t0()) : "–"}</b>
+              <b>{data() ? fmtDur(spanNs()) : "–"}</b>
               <span>wall</span>
             </div>
             <div class="stat">
@@ -275,7 +273,7 @@ export default function Trace() {
               {(spans) => (
                 <>
                   <div class="tmeta">
-                    <span class="card-sub">{fmtWhen(t0() / 1_000_000)}</span>
+                    <span class="card-sub">{fmtWhen(spans()[0].start_ns / 1_000_000)}</span>
                     <div class="legend inline">
                       <For each={services()}>
                         {(svc) => (
@@ -303,7 +301,6 @@ export default function Trace() {
                       {(row) => (
                         <RowView
                           row={row}
-                          t0={t0()}
                           spanNs={spanNs()}
                           color={colorOf(row.span.service)}
                           open={open().has(row.span.span_id)}
