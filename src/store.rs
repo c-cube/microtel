@@ -104,10 +104,11 @@ pub fn union_span_ids(
     operands: &MergeOperands,
 ) -> Option<Vec<u8>> {
     let mut ids: Vec<&[u8]> = Vec::new();
+    let mut seen: HashSet<&[u8]> = HashSet::new();
     for value in existing.into_iter().chain(operands.iter()) {
         let parsed = keys::parse_span_ids(value)?;
         for id in parsed {
-            if !ids.contains(&id) {
+            if seen.insert(id) {
                 ids.push(id);
             }
         }
@@ -180,6 +181,16 @@ impl Store {
 
     pub fn get(&self, cf: &str, key: &[u8]) -> DbResult<Option<Vec<u8>>> {
         self.db.get_cf(self.cf(cf), key)
+    }
+
+    /// Batched point lookups in one column family, in key order; errors read as misses.
+    pub fn multi_get(&self, cf: &str, keys: &[Vec<u8>]) -> Vec<Option<Vec<u8>>> {
+        let cf = self.cf(cf);
+        self.db
+            .multi_get_cf(keys.iter().map(|key| (cf, key)))
+            .into_iter()
+            .map(|value| value.ok().flatten())
+            .collect()
     }
 
     /// Forward iterator starting at `start`; callers stop by dropping it once

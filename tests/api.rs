@@ -342,6 +342,46 @@ fn barchart_exemplars_are_first_seen_per_bucket_and_group() {
 }
 
 #[test]
+fn barchart_counts_spans_past_one_lookup_chunk() {
+    let (_dir, store) = store();
+    let (h, r) = res("svc-a");
+    // 1100 spans cross the 1024-span batched lookup boundary
+    let spans: Vec<SpanRow> = (0..1100u32)
+        .map(|i| {
+            let (trace, span) = ((i / 256) as u8, i as u8);
+            span_row(h, trace, span, "op", ns(BASE_MS, 0))
+        })
+        .collect();
+    store.apply_traces(&batch(vec![(h, r)], spans)).unwrap();
+
+    let chart = query::barchart(
+        &store,
+        BASE_MS,
+        BASE_MS + RANGE_MS,
+        GroupBy::Service,
+        &[],
+        query::SCAN_CAP,
+        None,
+    );
+    assert!(!chart.truncated);
+    let total: u64 = bucket_total(&chart, "svc-a").iter().sum();
+    assert_eq!(total, 1100);
+
+    let capped = query::barchart(
+        &store,
+        BASE_MS,
+        BASE_MS + RANGE_MS,
+        GroupBy::Service,
+        &[],
+        1025,
+        None,
+    );
+    assert!(capped.truncated);
+    let total: u64 = bucket_total(&capped, "svc-a").iter().sum();
+    assert_eq!(total, 1025);
+}
+
+#[test]
 fn barchart_folds_tail_groups_into_other() {
     let (_dir, store) = store();
     let mut resources = Vec::new();

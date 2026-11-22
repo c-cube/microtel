@@ -364,20 +364,54 @@ fn load_resource_attrs(store: &Store, resource_hash: &[u8]) -> BTreeMap<String, 
         .unwrap_or_default()
 }
 
-pub fn span_options(store: &Store, from_ms: u64, to_ms: u64, cap: usize) -> SpanOptions {
-    let from_ns = from_ms * 1_000_000;
-    let to_ns = to_ms * 1_000_000;
-    let first_ymd = keys::ymd(from_ns);
-    let last_ymd = keys::ymd(to_ns.saturating_sub(1));
-    let seek = keys::span_time_key(first_ymd, from_ns, &[]);
-    let mut services = BTreeSet::new();
-    let mut names = BTreeSet::new();
-    let mut span_attributes = BTreeSet::new();
-    let mut resource_attributes = BTreeSet::new();
-    let mut resource_memo: HashMap<[u8; HASH_LEN], BTreeMap<String, String>> = HashMap::new();
-    let mut scanned = 0;
+/// One span id awaiting a batched `spans_by_trace` lookup.
+#[derive(Clone, Copy)]
+struct PendingSpan {
+    ymd: u32,
+    start_ns: u64,
+    trace_id: [u8; TRACE_ID_LEN],
+    span_id: [u8; keys::SPAN_ID_LEN],
+}
 
-    'outer: for (key, value) in store.scan_from(CF_SPAN_TIME, &seek) {
+/// Span ids per batched read.
+const LOOKUP_CHUNK: usize = 1024;
+
+/// Envelopes for `pending`, in order; `None` for misses and undecodable rows.
+fn span_envelopes(store: &Store, pending: &[PendingSpan]) -> Vec<Option<SpanEnvelope>> {
+    let keys: Vec<Vec<u8>> = pending
+        .iter()
+        .map(|p| keys::span_trace_key(p.ymd, &p.trace_id, &p.span_id))
+        .collect();
+    store
+        .multi_get(CF_SPAN_TRACE, &keys)
+        .into_iter()
+        .map(|raw| raw.and_then(|raw| SpanEnvelope::decode(raw.as_slice()).ok()))
+        .collect()
+}
+
+/// Reads `spans_by_time` rows, buffering span ids into batched lookups and
+/// handing `visit` one envelope per scanned span. Stops at `cap` scanned spans.
+fn scan_spans(
+    store: &Store,
+    seek: &[u8],
+    from_ns: u64,
+    last_ymd: u32,
+    to_ns: u64,
+    cap: usize,
+    visit: impl FnMut(PendingSpan, Option<SpanEnvelope>),
+) -> bool {
+    let mut visit = visit;
+    let mut truncated = false;
+    let mut pending: Vec<PendingSpan> = Vec::with_capacity(LOOKUP_CHUNK);
+    let mut scanned = 0usize;
+    let mut flush = |pending: &mut Vec<PendingSpan>| {
+        let mut envelopes = span_envelopes(store, pending).into_iter();
+        for span in pending.iter() {
+            visit(*span, envelopes.next().flatten());
+        }
+        pending.clear();
+    };
+    'outer: for (key, value) in store.scan_from(CF_SPAN_TIME, seek) {
         if key.len() != 28 {
             continue;
         }
@@ -394,49 +428,67 @@ pub fn span_options(store: &Store, from_ms: u64, to_ms: u64, cap: usize) -> Span
         };
         for span_id in ids {
             if scanned >= cap {
+                truncated = true;
                 break 'outer;
             }
             scanned += 1;
-            let Some(env) = store
-                .get(
-                    CF_SPAN_TRACE,
-                    &keys::span_trace_key(ymd, &key[12..28], span_id),
-                )
-                .ok()
-                .flatten()
-                .and_then(|raw| SpanEnvelope::decode(raw.as_slice()).ok())
-            else {
-                continue;
-            };
-            let rh: [u8; HASH_LEN] = env
-                .resource_hash
-                .as_slice()
-                .try_into()
-                .unwrap_or([0; HASH_LEN]);
-            let attrs = match resource_memo.entry(rh) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    e.insert(load_resource_attrs(store, &rh))
-                }
-            };
-            services.insert(
-                attrs
-                    .get("service.name")
-                    .cloned()
-                    .unwrap_or_else(|| "unknown".into()),
-            );
-            resource_attributes.extend(
-                attrs
-                    .keys()
-                    .filter(|key| key.as_str() != "service.name")
-                    .cloned(),
-            );
-            if let Some(span) = env.span {
-                names.insert(span.name);
-                span_attributes.extend(attr_map(&span.attributes).into_keys());
+            pending.push(PendingSpan {
+                ymd,
+                start_ns,
+                trace_id: key[12..28].try_into().expect("16 bytes"),
+                span_id: span_id.try_into().expect("8 bytes"),
+            });
+            if pending.len() == LOOKUP_CHUNK {
+                flush(&mut pending);
             }
         }
     }
+    flush(&mut pending);
+    truncated
+}
+
+pub fn span_options(store: &Store, from_ms: u64, to_ms: u64, cap: usize) -> SpanOptions {
+    let from_ns = from_ms * 1_000_000;
+    let to_ns = to_ms * 1_000_000;
+    let seek = keys::span_time_key(keys::ymd(from_ns), from_ns, &[]);
+    let last_ymd = keys::ymd(to_ns.saturating_sub(1));
+    let mut services = BTreeSet::new();
+    let mut names = BTreeSet::new();
+    let mut span_attributes = BTreeSet::new();
+    let mut resource_attributes = BTreeSet::new();
+    let mut resource_memo: HashMap<[u8; HASH_LEN], BTreeMap<String, String>> = HashMap::new();
+
+    let mut visit = |_: PendingSpan, env: Option<SpanEnvelope>| {
+        let Some(env) = env else { return };
+        let rh: [u8; HASH_LEN] = env
+            .resource_hash
+            .as_slice()
+            .try_into()
+            .unwrap_or([0; HASH_LEN]);
+        let attrs = match resource_memo.entry(rh) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(load_resource_attrs(store, &rh))
+            }
+        };
+        services.insert(
+            attrs
+                .get("service.name")
+                .cloned()
+                .unwrap_or_else(|| "unknown".into()),
+        );
+        resource_attributes.extend(
+            attrs
+                .keys()
+                .filter(|key| key.as_str() != "service.name")
+                .cloned(),
+        );
+        if let Some(span) = env.span {
+            names.insert(span.name);
+            span_attributes.extend(attr_map(&span.attributes).into_keys());
+        }
+    };
+    scan_spans(store, &seek, from_ns, last_ymd, to_ns, cap, &mut visit);
     SpanOptions {
         services: services.into_iter().take(500).collect(),
         names: names.into_iter().take(500).collect(),
@@ -491,122 +543,93 @@ pub fn barchart_grouped(
     let mut counts: HashMap<String, Vec<u64>> = HashMap::new();
     let mut exemplars: HashMap<(usize, String), [String; 2]> = HashMap::new();
     let mut resource_memo: HashMap<[u8; HASH_LEN], BTreeMap<String, String>> = HashMap::new();
-    let mut truncated = false;
-    let mut scanned = 0usize;
-
     let seek = keys::span_time_key(first_ymd, from_ns, &[]);
-    'outer: for (key, value) in store.scan_from(CF_SPAN_TIME, &seek) {
-        if key.len() != 28 {
-            continue;
-        }
-        let ymd = u32::from_be_bytes(key[0..4].try_into().expect("4 bytes"));
-        let start_ns = u64::from_be_bytes(key[4..12].try_into().expect("8 bytes"));
-        let trace_id = &key[12..28];
-        if ymd > last_ymd || (ymd == last_ymd && start_ns >= to_ns) {
-            break;
-        }
-        if start_ns < from_ns {
-            continue;
-        }
-        let ids = match keys::parse_span_ids(&value) {
-            Some(ids) => ids,
-            None => continue,
-        };
-        for span_id in ids {
-            if scanned >= cap {
-                truncated = true;
-                break 'outer;
-            }
-            scanned += 1;
-            let mut label = "spans".to_string();
-            let mut span_name = String::new();
-            let mut status = "unset".to_string();
-            let mut span_attrs = BTreeMap::new();
-            let empty_resource_attrs = BTreeMap::new();
-            let mut resource_attrs = &empty_resource_attrs;
-            if need_labels {
-                let env = store
-                    .get(CF_SPAN_TRACE, &keys::span_trace_key(ymd, trace_id, span_id))
-                    .ok()
-                    .flatten()
-                    .and_then(|raw| SpanEnvelope::decode(raw.as_slice()).ok());
-                if let Some(env) = env {
-                    let rh: [u8; HASH_LEN] = env
-                        .resource_hash
-                        .as_slice()
-                        .try_into()
-                        .unwrap_or([0; HASH_LEN]);
-                    resource_attrs = match resource_memo.entry(rh) {
-                        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                        std::collections::hash_map::Entry::Vacant(e) => {
-                            e.insert(load_resource_attrs(store, &rh))
-                        }
-                    };
-                    if let Some(span) = env.span {
-                        span_name = span.name;
-                        if groups
-                            .iter()
-                            .any(|g| matches!(g, GroupDimension::SpanAttr(_)))
-                        {
-                            span_attrs = attr_map(&span.attributes);
-                        }
-                        status = match span.status.as_ref().map(|s| s.code).unwrap_or(0) {
-                            1 => "ok",
-                            2 => "error",
-                            _ => "unset",
-                        }
-                        .to_string();
+
+    let mut visit = |span: PendingSpan, env: Option<SpanEnvelope>| {
+        let mut label = "spans".to_string();
+        let mut span_name = String::new();
+        let mut status = "unset".to_string();
+        let mut span_attrs = BTreeMap::new();
+        let empty_resource_attrs = BTreeMap::new();
+        let mut resource_attrs = &empty_resource_attrs;
+        if need_labels {
+            if let Some(env) = env {
+                let rh: [u8; HASH_LEN] = env
+                    .resource_hash
+                    .as_slice()
+                    .try_into()
+                    .unwrap_or([0; HASH_LEN]);
+                resource_attrs = match resource_memo.entry(rh) {
+                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(load_resource_attrs(store, &rh))
                     }
-                }
-                let service = resource_attrs
-                    .get("service.name")
-                    .cloned()
-                    .unwrap_or_else(|| "unknown".into());
-                if (!selected.is_empty() && !selected.contains(service.as_str()))
-                    || (!selected_names.is_empty() && !selected_names.contains(span_name.as_str()))
-                {
-                    continue;
-                }
-                let values: Vec<_> = groups
-                    .iter()
-                    .map(|group| {
-                        let value = match group {
-                            GroupDimension::Service => service.as_str(),
-                            GroupDimension::Name => span_name.as_str(),
-                            GroupDimension::Status => status.as_str(),
-                            GroupDimension::SpanAttr(key) => span_attrs
-                                .get(key)
-                                .map(String::as_str)
-                                .unwrap_or("(missing)"),
-                            GroupDimension::ResourceAttr(key) => resource_attrs
-                                .get(key)
-                                .map(String::as_str)
-                                .unwrap_or("(missing)"),
-                        };
-                        value.to_string()
-                    })
-                    .collect();
-                label = match groups.len() {
-                    0 => "spans".into(),
-                    1 => values.into_iter().next().unwrap_or_else(|| "spans".into()),
-                    _ => groups
-                        .iter()
-                        .zip(values)
-                        .map(|(group, value)| format!("{}={value}", group.label_key()))
-                        .collect::<Vec<_>>()
-                        .join(" · "),
                 };
+                if let Some(span) = env.span {
+                    span_name = span.name;
+                    if groups
+                        .iter()
+                        .any(|g| matches!(g, GroupDimension::SpanAttr(_)))
+                    {
+                        span_attrs = attr_map(&span.attributes);
+                    }
+                    status = match span.status.as_ref().map(|s| s.code).unwrap_or(0) {
+                        1 => "ok",
+                        2 => "error",
+                        _ => "unset",
+                    }
+                    .to_string();
+                }
             }
-            let idx = usize::try_from((start_ns - from_ns) / bucket_ns).unwrap_or(0);
-            let row = counts.entry(label.clone()).or_insert_with(|| vec![0; n]);
-            if idx < n {
-                row[idx] += 1;
-                exemplars
-                    .entry((idx, label.clone()))
-                    .or_insert_with(|| [hex(trace_id), hex(span_id)]);
+            let service = resource_attrs
+                .get("service.name")
+                .cloned()
+                .unwrap_or_else(|| "unknown".into());
+            if (!selected.is_empty() && !selected.contains(service.as_str()))
+                || (!selected_names.is_empty() && !selected_names.contains(span_name.as_str()))
+            {
+                return;
             }
+            let values: Vec<_> = groups
+                .iter()
+                .map(|group| {
+                    let value = match group {
+                        GroupDimension::Service => service.as_str(),
+                        GroupDimension::Name => span_name.as_str(),
+                        GroupDimension::Status => status.as_str(),
+                        GroupDimension::SpanAttr(key) => span_attrs
+                            .get(key)
+                            .map(String::as_str)
+                            .unwrap_or("(missing)"),
+                        GroupDimension::ResourceAttr(key) => resource_attrs
+                            .get(key)
+                            .map(String::as_str)
+                            .unwrap_or("(missing)"),
+                    };
+                    value.to_string()
+                })
+                .collect();
+            label = match groups.len() {
+                0 => "spans".into(),
+                1 => values.into_iter().next().unwrap_or_else(|| "spans".into()),
+                _ => groups
+                    .iter()
+                    .zip(values)
+                    .map(|(group, value)| format!("{}={value}", group.label_key()))
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+            };
         }
-    }
+        let idx = usize::try_from((span.start_ns - from_ns) / bucket_ns).unwrap_or(0);
+        let row = counts.entry(label.clone()).or_insert_with(|| vec![0; n]);
+        if idx < n {
+            row[idx] += 1;
+            exemplars
+                .entry((idx, label.clone()))
+                .or_insert_with(|| [hex(&span.trace_id), hex(&span.span_id)]);
+        }
+    };
+    let truncated = scan_spans(store, &seek, from_ns, last_ymd, to_ns, cap, &mut visit);
 
     // Fold beyond the top groups into `other`.
     let mut totals: Vec<(String, u64)> = counts
@@ -690,11 +713,7 @@ pub fn series(store: &Store) -> Vec<SeriesInfo> {
             })
         })
         .collect();
-    out.sort_by(|a, b| {
-        a.name
-            .cmp(&b.name)
-            .then(format!("{:?}", a.attrs).cmp(&format!("{:?}", b.attrs)))
-    });
+    out.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.attrs.cmp(&b.attrs)));
     out
 }
 
@@ -1004,23 +1023,24 @@ pub fn heatmap(
     let mut cells = vec![vec![0f64; n]; rows];
     let mut exemplars: Vec<Exemplar> = Vec::new();
     let mut seen_col: HashSet<usize> = HashSet::new();
+    let mut prev: Vec<u64> = Vec::new();
+    let mut delta: Vec<u64> = Vec::new();
     for hs in series.values() {
-        let mut prev: Option<Vec<u64>> = None;
+        prev.clear();
         for point in &hs.points {
-            let counts = if hs.temporality == Temporality::Delta {
-                point.counts.clone()
+            // cumulative counters only need the step; a decrease means the series reset
+            let counts: &[u64] = if hs.temporality == Temporality::Delta {
+                &point.counts
+            } else if prev.len() == point.counts.len()
+                && point.counts.iter().zip(&prev).all(|(c, p)| c >= p)
+            {
+                delta.clear();
+                delta.extend(point.counts.iter().zip(&prev).map(|(c, p)| c - p));
+                &delta
             } else {
-                match &prev {
-                    Some(p)
-                        if p.len() == point.counts.len()
-                            && point.counts.iter().zip(p).all(|(c, pr)| c >= pr) =>
-                    {
-                        point.counts.iter().zip(p).map(|(c, pr)| c - pr).collect()
-                    }
-                    _ => point.counts.clone(),
-                }
+                &point.counts
             };
-            prev = Some(point.counts.clone());
+            prev.clone_from(&point.counts);
             let col = usize::try_from(point.time_ns.saturating_sub(from_ns) / bucket_ns)
                 .unwrap_or(usize::MAX);
             if col >= n {
@@ -1119,7 +1139,8 @@ fn explicit_point(dp: &HistogramDataPoint) -> HistPoint {
 /// positive bucket `i` covers `(base^(i-1), base^i]`, negatives mirror it, and
 /// the zero bucket spans `±zero_threshold`.
 fn exponential_point(dp: &ExponentialHistogramDataPoint) -> HistPoint {
-    let exp2 = |i: i32| 2f64.powf(i as f64 * 2f64.powi(-dp.scale));
+    let step = 2f64.powi(-dp.scale);
+    let exp2 = |i: i32| 2f64.powf(i as f64 * step);
     let mut intervals = Vec::new();
     let mut counts = Vec::new();
     let zt = dp.zero_threshold;

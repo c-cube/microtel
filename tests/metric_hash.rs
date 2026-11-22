@@ -2,7 +2,7 @@
 //! `MetricIdentity` protobuf encoding it replaced, or stored series keys stop
 //! resolving for existing databases.
 
-use microtel::proto::{hash16, hash_bytes, identity_fields, resource_field};
+use microtel::proto::{hash_bytes, hash16, identity_fields, resource_field};
 use opentelemetry_proto::tonic::common::v1::{AnyValue, KeyValue, any_value};
 use opentelemetry_proto::tonic::resource::v1::Resource;
 
@@ -18,9 +18,7 @@ struct MetricIdentity {
 fn kv(key: &str, value: any_value::Value) -> KeyValue {
     KeyValue {
         key: key.into(),
-        value: Some(AnyValue {
-            value: Some(value),
-        }),
+        value: Some(AnyValue { value: Some(value) }),
         ..Default::default()
     }
 }
@@ -51,7 +49,10 @@ fn fast_series_hash_matches_the_metric_identity_encoding() {
     assert_same(Vec::new(), resource(Vec::new()));
 
     assert_same(
-        vec![kv("http.method", any_value::Value::StringValue("GET".into()))],
+        vec![kv(
+            "http.method",
+            any_value::Value::StringValue("GET".into()),
+        )],
         resource(Vec::new()),
     );
 
@@ -71,8 +72,14 @@ fn fast_series_hash_matches_the_metric_identity_encoding() {
             kv("", any_value::Value::StringValue(String::new())),
         ],
         resource(vec![
-            kv("service.name", any_value::Value::StringValue("browse".into())),
-            kv("host.name", any_value::Value::StringValue("localhost".into())),
+            kv(
+                "service.name",
+                any_value::Value::StringValue("browse".into()),
+            ),
+            kv(
+                "host.name",
+                any_value::Value::StringValue("localhost".into()),
+            ),
             kv(
                 "process.command_args",
                 any_value::Value::ArrayValue(Default::default()),
