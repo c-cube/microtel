@@ -73,7 +73,6 @@ async fn tokio_run(cfg: config::Config) -> Result<()> {
         traces,
         metrics,
         stats: stats.clone(),
-        store: store.clone(),
     });
     let trace_writer = tokio::spawn(pipeline::writer(
         trace_rx,

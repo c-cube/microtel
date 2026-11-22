@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Read;
 use std::sync::Arc;
@@ -15,17 +16,16 @@ use crate::keys;
 use crate::pipeline::Pipeline;
 use crate::proto::{
     AggregationTemporality as TemporalityKind, AttrSet, Data, ExportMetricsServiceRequest,
-    ExportTraceServiceRequest, MetricIdentity, MetricKind, NumberDataPoint, SpanEnvelope,
-    Temporality, hash16,
+    ExportTraceServiceRequest, MetricKind, NumberDataPoint, SpanEnvelope, Temporality, hash_bytes,
+    hash16, identity_fields, resource_field,
 };
 use crate::stats::{Endpoint, Stats};
-use crate::store::{HistRow, MetricBatch, PointRow, SeriesRow, SpanBatch, SpanRow, Store};
+use crate::store::{HistRow, MetricBatch, PointRow, SeriesRow, SpanBatch, SpanRow};
 
 pub struct App {
     pub traces: Pipeline<SpanBatch>,
     pub metrics: Pipeline<MetricBatch>,
     pub stats: Arc<Stats>,
-    pub store: Arc<Store>,
 }
 
 pub fn router(app: Arc<App>) -> Router {
@@ -51,7 +51,7 @@ async fn traces_inner(app: &App, headers: &HeaderMap, body: Bytes) -> Response {
         Ok(raw) => raw,
         Err(_) => return bad_request("invalid gzip body"),
     };
-    let req = match ExportTraceServiceRequest::decode(raw.as_slice()) {
+    let req = match ExportTraceServiceRequest::decode(raw.as_ref()) {
         Ok(req) => req,
         Err(_) => return bad_request("unparseable protobuf"),
     };
@@ -140,7 +140,7 @@ async fn metrics_inner(app: &App, headers: &HeaderMap, body: Bytes) -> Response 
         Ok(raw) => raw,
         Err(_) => return bad_request("invalid gzip body"),
     };
-    let req = match ExportMetricsServiceRequest::decode(raw.as_slice()) {
+    let req = match ExportMetricsServiceRequest::decode(raw.as_ref()) {
         Ok(req) => req,
         Err(_) => return bad_request("unparseable protobuf"),
     };
@@ -151,7 +151,7 @@ async fn metrics_inner(app: &App, headers: &HeaderMap, body: Bytes) -> Response 
         histograms: Vec::new(),
     };
     let mut res_rows: HashMap<[u8; keys::HASH_LEN], Vec<u8>> = HashMap::new();
-    let mut series_rows: HashMap<(String, [u8; keys::HASH_LEN]), SeriesRow> = HashMap::new();
+    let mut series_rows: HashMap<String, HashMap<[u8; keys::HASH_LEN], SeriesRow>> = HashMap::new();
     let mut seen = 0u64;
     let mut hists_seen = 0u64;
     for rm in req.resource_metrics {
@@ -160,75 +160,59 @@ async fn metrics_inner(app: &App, headers: &HeaderMap, body: Bytes) -> Response 
         res_rows
             .entry(rh)
             .or_insert_with(|| resource.encode_to_vec());
-        let resource = Some(resource);
+        let resource_field = resource_field(&resource);
         for sm in rm.scope_metrics {
             for m in sm.metrics {
-                let name = m.name.clone();
+                let name = &m.name;
                 match m.data {
                     Some(Data::Gauge(g)) => {
-                        let mut sink = MetricSink {
-                            batch: &mut batch,
-                            series: &mut series_rows,
-                            resource: &resource,
-                            resource_hash: rh,
-                            kind: MetricKind::Gauge,
-                            temporality: Temporality::Unspecified,
-                        };
-                        for dp in g.data_points {
-                            seen += 1;
-                            sink.number(name.clone(), dp);
-                        }
+                        let mut sink = MetricSink::new(
+                            &mut batch,
+                            &mut series_rows,
+                            &resource_field,
+                            rh,
+                            MetricKind::Gauge,
+                            Temporality::Unspecified,
+                        );
+                        seen += sink.numbers(name, g.data_points);
                     }
                     Some(Data::Sum(s)) => {
-                        let mut sink = MetricSink {
-                            batch: &mut batch,
-                            series: &mut series_rows,
-                            resource: &resource,
-                            resource_hash: rh,
-                            kind: MetricKind::Sum,
-                            temporality: temporality_of(s.aggregation_temporality),
-                        };
-                        for dp in s.data_points {
-                            seen += 1;
-                            sink.number(name.clone(), dp);
-                        }
+                        let mut sink = MetricSink::new(
+                            &mut batch,
+                            &mut series_rows,
+                            &resource_field,
+                            rh,
+                            MetricKind::Sum,
+                            temporality_of(s.aggregation_temporality),
+                        );
+                        seen += sink.numbers(name, s.data_points);
                     }
                     Some(Data::Histogram(h)) => {
-                        let mut sink = MetricSink {
-                            batch: &mut batch,
-                            series: &mut series_rows,
-                            resource: &resource,
-                            resource_hash: rh,
-                            kind: MetricKind::Histogram,
-                            temporality: temporality_of(h.aggregation_temporality),
-                        };
+                        let mut sink = MetricSink::new(
+                            &mut batch,
+                            &mut series_rows,
+                            &resource_field,
+                            rh,
+                            MetricKind::Histogram,
+                            temporality_of(h.aggregation_temporality),
+                        );
                         for dp in h.data_points {
                             hists_seen += 1;
-                            sink.hist(
-                                name.clone(),
-                                &dp.attributes,
-                                dp.time_unix_nano,
-                                dp.encode_to_vec(),
-                            );
+                            sink.hist(name, &dp.attributes, dp.time_unix_nano, dp.encode_to_vec());
                         }
                     }
                     Some(Data::ExponentialHistogram(h)) => {
-                        let mut sink = MetricSink {
-                            batch: &mut batch,
-                            series: &mut series_rows,
-                            resource: &resource,
-                            resource_hash: rh,
-                            kind: MetricKind::ExponentialHistogram,
-                            temporality: temporality_of(h.aggregation_temporality),
-                        };
+                        let mut sink = MetricSink::new(
+                            &mut batch,
+                            &mut series_rows,
+                            &resource_field,
+                            rh,
+                            MetricKind::ExponentialHistogram,
+                            temporality_of(h.aggregation_temporality),
+                        );
                         for dp in h.data_points {
                             hists_seen += 1;
-                            sink.hist(
-                                name.clone(),
-                                &dp.attributes,
-                                dp.time_unix_nano,
-                                dp.encode_to_vec(),
-                            );
+                            sink.hist(name, &dp.attributes, dp.time_unix_nano, dp.encode_to_vec());
                         }
                     }
                     _ => {
@@ -239,7 +223,10 @@ async fn metrics_inner(app: &App, headers: &HeaderMap, body: Bytes) -> Response 
             }
         }
     }
-    batch.series = series_rows.into_values().collect();
+    batch.series = series_rows
+        .into_values()
+        .flat_map(HashMap::into_values)
+        .collect();
     batch.resources = res_rows.into_iter().collect();
     match app.metrics.send(batch) {
         Ok(()) => {
@@ -280,19 +267,19 @@ fn check_content_type(headers: &HeaderMap) -> Option<Response> {
 
 /// `Content-Encoding: gzip` is authoritative; without the header, a gzip body is
 /// still decompressed (with a warning) because clients disagree about advertising it.
-fn decompress(headers: &HeaderMap, body: &Bytes) -> std::io::Result<Vec<u8>> {
+fn decompress<'a>(headers: &HeaderMap, body: &'a Bytes) -> std::io::Result<Cow<'a, [u8]>> {
     let declared = headers
         .get(header::CONTENT_ENCODING)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.split(',').any(|e| e.trim().eq_ignore_ascii_case("gzip")));
     let magic = body.starts_with(&[0x1f, 0x8b]);
     if declared {
-        gunzip(body)
+        gunzip(body).map(Cow::Owned)
     } else if magic {
         log::warn!("gzip body without content-encoding: gzip");
-        gunzip(body)
+        gunzip(body).map(Cow::Owned)
     } else {
-        Ok(body.to_vec())
+        Ok(Cow::Borrowed(body))
     }
 }
 
@@ -315,16 +302,7 @@ fn bad_request(msg: &'static str) -> Response {
     (StatusCode::BAD_REQUEST, msg).into_response()
 }
 
-type ResourceMsg = opentelemetry_proto::tonic::resource::v1::Resource;
 type AttrKeyValues = Vec<opentelemetry_proto::tonic::common::v1::KeyValue>;
-
-/// Hash of one metric series: datapoint attrs plus the exporting resource.
-fn series_hash(attributes: &AttrKeyValues, resource: &Option<ResourceMsg>) -> [u8; keys::HASH_LEN] {
-    hash16(&MetricIdentity {
-        attributes: attributes.clone(),
-        resource: resource.clone(),
-    })
-}
 
 fn temporality_of(aggregation: i32) -> Temporality {
     match TemporalityKind::try_from(aggregation) {
@@ -334,78 +312,85 @@ fn temporality_of(aggregation: i32) -> Temporality {
     }
 }
 
-fn push_series_row(
-    series_rows: &mut HashMap<(String, [u8; keys::HASH_LEN]), SeriesRow>,
-    name: &str,
-    attr_hash: [u8; keys::HASH_LEN],
-    attributes: &AttrKeyValues,
-    kind: MetricKind,
-    temporality: Temporality,
-    resource_hash: [u8; keys::HASH_LEN],
-) {
-    series_rows
-        .entry((name.to_string(), attr_hash))
-        .or_insert_with(|| SeriesRow {
-            name: name.to_string(),
-            attr_hash,
-            value: AttrSet {
-                attributes: attributes.clone(),
-                kind: kind as i32,
-                resource_hash: resource_hash.to_vec(),
-                temporality: temporality as i32,
-            }
-            .encode_to_vec(),
-        });
-}
-
 /// Per-metric accumulators sharing one resource-derived series identity.
 struct MetricSink<'a> {
     batch: &'a mut MetricBatch,
-    series: &'a mut HashMap<(String, [u8; keys::HASH_LEN]), SeriesRow>,
-    resource: &'a Option<ResourceMsg>,
+    /// Series rows nested by metric name, so the per-datapoint lookup keys on the hash only.
+    series: &'a mut HashMap<String, HashMap<[u8; keys::HASH_LEN], SeriesRow>>,
+    /// Tag-2 field bytes of the exporting resource, encoded once per request.
+    resource_field: &'a [u8],
     resource_hash: [u8; keys::HASH_LEN],
     kind: MetricKind,
     temporality: Temporality,
+    /// Reused buffer for the series identity encoding.
+    scratch: Vec<u8>,
 }
 
-impl MetricSink<'_> {
-    fn number(&mut self, name: String, dp: NumberDataPoint) {
-        let attr_hash = series_hash(&dp.attributes, self.resource);
-        let ymd = keys::ymd(dp.time_unix_nano);
-        push_series_row(
-            self.series,
-            &name,
-            attr_hash,
-            &dp.attributes,
-            self.kind,
-            self.temporality,
-            self.resource_hash,
-        );
-        self.batch.points.push(PointRow {
-            name,
-            attr_hash,
-            ymd,
-            time_ns: dp.time_unix_nano,
-            value: dp.encode_to_vec(),
-        });
+impl<'a> MetricSink<'a> {
+    fn new(
+        batch: &'a mut MetricBatch,
+        series: &'a mut HashMap<String, HashMap<[u8; keys::HASH_LEN], SeriesRow>>,
+        resource_field: &'a [u8],
+        resource_hash: [u8; keys::HASH_LEN],
+        kind: MetricKind,
+        temporality: Temporality,
+    ) -> MetricSink<'a> {
+        MetricSink {
+            batch,
+            series,
+            resource_field,
+            resource_hash,
+            kind,
+            temporality,
+            scratch: Vec::new(),
+        }
     }
 
-    fn hist(&mut self, name: String, attributes: &AttrKeyValues, time_ns: u64, value: Vec<u8>) {
-        let attr_hash = series_hash(attributes, self.resource);
-        let ymd = keys::ymd(time_ns);
-        push_series_row(
-            self.series,
-            &name,
-            attr_hash,
-            attributes,
-            self.kind,
-            self.temporality,
-            self.resource_hash,
-        );
+    /// Datapoint attrs plus the exporting resource; inserts the series row on first sight.
+    fn series_id(&mut self, name: &str, attributes: &AttrKeyValues) -> [u8; keys::HASH_LEN] {
+        identity_fields(attributes, self.resource_field, &mut self.scratch);
+        let attr_hash = hash_bytes(&self.scratch);
+        let by_hash = match self.series.get_mut(name) {
+            Some(by_hash) => by_hash,
+            None => self.series.entry(name.to_string()).or_default(),
+        };
+        if let std::collections::hash_map::Entry::Vacant(e) = by_hash.entry(attr_hash) {
+            e.insert(SeriesRow {
+                name: name.to_string(),
+                attr_hash,
+                value: AttrSet {
+                    attributes: attributes.clone(),
+                    kind: self.kind as i32,
+                    resource_hash: self.resource_hash.to_vec(),
+                    temporality: self.temporality as i32,
+                }
+                .encode_to_vec(),
+            });
+        }
+        attr_hash
+    }
+
+    fn numbers(&mut self, name: &str, dps: Vec<NumberDataPoint>) -> u64 {
+        let n = dps.len() as u64;
+        for dp in dps {
+            let attr_hash = self.series_id(name, &dp.attributes);
+            self.batch.points.push(PointRow {
+                name: name.to_string(),
+                attr_hash,
+                ymd: keys::ymd(dp.time_unix_nano),
+                time_ns: dp.time_unix_nano,
+                value: dp.encode_to_vec(),
+            });
+        }
+        n
+    }
+
+    fn hist(&mut self, name: &str, attributes: &AttrKeyValues, time_ns: u64, value: Vec<u8>) {
+        let attr_hash = self.series_id(name, attributes);
         self.batch.histograms.push(HistRow {
-            name,
+            name: name.to_string(),
             attr_hash,
-            ymd,
+            ymd: keys::ymd(time_ns),
             time_ns,
             value,
         });
