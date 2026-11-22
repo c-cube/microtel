@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use rocksdb::{
-    BlockBasedOptions, ColumnFamilyDescriptor, DB, DBCompressionType, Direction, IteratorMode,
-    MergeOperands, Options, WriteBatch,
+    BlockBasedOptions, Cache, ColumnFamilyDescriptor, DB, DBCompressionType, Direction,
+    IteratorMode, MergeOperands, Options, WriteBatch,
 };
 use time::Date;
 
@@ -35,6 +35,19 @@ const ALL_CFS: [&str; 8] = [
     CF_POINTS,
     CF_HISTOGRAMS,
 ];
+
+/// Column families that hold the bulk rows; the rest are small metadata maps.
+const DATA_CFS: [&str; 4] = [CF_SPAN_TRACE, CF_SPAN_TIME, CF_POINTS, CF_HISTOGRAMS];
+
+/// Block cache shared by every column family; point lookups dominate the read path.
+const BLOCK_CACHE_BYTES: usize = 128 * 1024 * 1024;
+const DATA_WRITE_BUFFER_BYTES: usize = 64 * 1024 * 1024;
+const META_WRITE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+/// Ceiling on all memtables together, so the per-CF buffers above cannot add up.
+const DB_WRITE_BUFFER_BYTES: usize = 256 * 1024 * 1024;
+const MAX_TOTAL_WAL_BYTES: u64 = 512 * 1024 * 1024;
+/// Flushes, compactions and the purge's range deletes run on separate threads.
+const MAX_BACKGROUND_JOBS: i32 = 4;
 
 /// rocksdb 0.23 does not re-export a Result alias.
 pub type DbResult<T> = std::result::Result<T, rocksdb::Error>;
@@ -122,18 +135,34 @@ pub struct Store {
 
 impl Store {
     pub fn open(dir: &Path) -> DbResult<Store> {
+        let cache = Cache::new_lru_cache(BLOCK_CACHE_BYTES);
         let mut opts = Options::default();
         opts.create_if_missing(true);
         opts.create_missing_column_families(true);
         opts.set_compression_type(DBCompressionType::Zstd);
         opts.set_bottommost_compression_type(DBCompressionType::Zstd);
+        // reads are almost all hits (resources, scopes, series, envelopes)
+        opts.set_optimize_filters_for_hits(true);
+        // the purge range-deletes whole date prefixes; keep levels proportional
+        opts.set_level_compaction_dynamic_level_bytes(true);
+        opts.set_max_background_jobs(MAX_BACKGROUND_JOBS);
+        opts.set_db_write_buffer_size(DB_WRITE_BUFFER_BYTES);
+        opts.set_max_total_wal_size(MAX_TOTAL_WAL_BYTES);
         let mut table = BlockBasedOptions::default();
         table.set_bloom_filter(10.0, false);
+        table.set_block_cache(&cache);
+        table.set_cache_index_and_filter_blocks(true);
+        table.set_pin_l0_filter_and_index_blocks_in_cache(true);
         opts.set_block_based_table_factory(&table);
         let cfs: Vec<_> = ALL_CFS
             .iter()
             .map(|name| {
                 let mut cf_opts = opts.clone();
+                cf_opts.set_write_buffer_size(if DATA_CFS.contains(name) {
+                    DATA_WRITE_BUFFER_BYTES
+                } else {
+                    META_WRITE_BUFFER_BYTES
+                });
                 if *name == CF_SPAN_TIME {
                     cf_opts.set_merge_operator_associative("span_id_union", union_span_ids);
                 }
