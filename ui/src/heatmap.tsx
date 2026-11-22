@@ -1,4 +1,4 @@
-import { createEffect, on, onCleanup } from "solid-js";
+import { createEffect, on, onCleanup, onMount } from "solid-js";
 import uPlot from "uplot";
 import { fmtWhen } from "./api";
 import { resolved } from "./theme";
@@ -14,8 +14,14 @@ export default function HeatmapPlot(props: {
   let host!: HTMLDivElement;
   let tip!: HTMLDivElement;
   let up: uPlot | undefined;
+  let pinned = false;
+  const dismiss = () => {
+    pinned = false;
+    tip.classList.remove("pinned");
+    tip.style.display = "none";
+  };
 
-  const bounds = () => props.heat.bounds;
+  const bounds = () => props.heat?.bounds ?? [];
   const rows = () => bounds().length + 1;
   const maxCount = () => {
     let max = 0;
@@ -38,12 +44,13 @@ export default function HeatmapPlot(props: {
   const rowAt = (value: number) => bounds().filter((x) => x < value).length;
 
   const build = () => {
+    if (pinned) dismiss();
     if (up) {
       up.destroy();
       up = undefined;
     }
     const heat = props.heat;
-    if (!heat.t.length || !bounds().length) return;
+    if (!heat || !heat.t.length || !bounds().length) return;
     const max = maxCount();
     const [y0, y1] = yRange();
     const spanMs = heat.t.length > 1 ? heat.t[heat.t.length - 1] - heat.t[0] : 3_600_000;
@@ -100,6 +107,35 @@ export default function HeatmapPlot(props: {
         : `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
     };
 
+    const showCell = (u: uPlot, left: number, top: number) => {
+      const n = u.data[0].length;
+      const px = (i: number) => u.valToPos(u.data[0][i], "x");
+      const slot = n > 1 ? Math.abs(px(1) - px(0)) : u.over.clientWidth;
+      const col = Math.min(n - 1, Math.max(0, Math.round((left - px(0)) / (slot || 1))));
+      const row = rowAt(u.posToVal(top, "y"));
+      const count = heat.counts[row]?.[col] ?? 0;
+      const [lo, hi] = rowInterval(row);
+      let html = `<div>${fmtWhen(u.data[0][col])}</div>`;
+      html += `<div class="row">${fmt(lo)} – ${fmt(hi)} <span class="dim">·</span> ${count} in bucket</div>`;
+      const ex = heat.exemplars.find((e) => e.t === heat.t[col]);
+      if (ex) {
+        html += `<div class="row"><a href="/trace/${encodeURIComponent(ex.trace_id)}?at=${heat.t[col]}">↳ trace</a></div>`;
+      }
+      if (pinned) html += `<div class="row dim">Esc or click outside to close</div>`;
+      tip.innerHTML = html;
+      tip.style.display = "block";
+      const tipBox = tip.parentElement;
+      const overRect = u.over.getBoundingClientRect();
+      const tipRect = tipBox?.getBoundingClientRect();
+      const localLeft = left + (tipRect ? overRect.left - tipRect.left : 0);
+      const localTop = top + (tipRect ? overRect.top - tipRect.top : 0);
+      const flip = localLeft > (tipBox?.clientWidth ?? 800) - Math.min(300, tip.offsetWidth);
+      const gap = 12;
+      const maxLeft = Math.max(0, (tipBox?.clientWidth ?? 800) - tip.offsetWidth);
+      tip.style.left = `${Math.min(maxLeft, Math.max(0, flip ? localLeft - tip.offsetWidth - gap : localLeft + gap))}px`;
+      tip.style.top = `${Math.max(0, localTop - 12)}px`;
+    };
+
     const opts: uPlot.Options = {
       width: host.clientWidth || 800,
       height: props.height ?? 170,
@@ -138,38 +174,24 @@ export default function HeatmapPlot(props: {
         {
           hooks: {
             setCursor: (u) => {
+              if (pinned) return;
               const left = u.cursor.left;
               const top = u.cursor.top;
               if (left == null || top == null || left < 0 || top < 0 || top > u.over.clientHeight) {
                 if (tip.style.display !== "none") tip.style.display = "none";
                 return;
               }
-              const n = u.data[0].length;
-              const px = (i: number) => u.valToPos(u.data[0][i], "x");
-              const slot = n > 1 ? Math.abs(px(1) - px(0)) : u.over.clientWidth;
-              const col = Math.min(n - 1, Math.max(0, Math.round((left - px(0)) / (slot || 1))));
-              const value = u.posToVal(top, "y");
-              const row = rowAt(value);
-              const count = heat.counts[row]?.[col] ?? 0;
-              const [lo, hi] = rowInterval(row);
-              let html = `<div>${fmtWhen(u.data[0][col])}</div>`;
-              html += `<div class="row">${fmt(lo)} – ${fmt(hi)} <span class="dim">·</span> ${count} in bucket</div>`;
-              const ex = heat.exemplars.find((e) => e.t === heat.t[col]);
-              if (ex) {
-                html += `<div class="row"><a href="/trace/${ex.trace_id}?at=${heat.t[col]}">↳ trace</a></div>`;
-              }
-              tip.innerHTML = html;
-              tip.style.display = "block";
-              const tipBox = tip.parentElement;
-              const overRect = u.over.getBoundingClientRect();
-              const tipRect = tipBox?.getBoundingClientRect();
-              const localLeft = left + (tipRect ? overRect.left - tipRect.left : 0);
-              const localTop = top + (tipRect ? overRect.top - tipRect.top : 0);
-              const flip = localLeft > (tipBox?.clientWidth ?? 800) - Math.min(300, tip.offsetWidth);
-              const gap = 12;
-              const maxLeft = Math.max(0, (tipBox?.clientWidth ?? 800) - tip.offsetWidth);
-              tip.style.left = `${Math.min(maxLeft, Math.max(0, flip ? localLeft - tip.offsetWidth - gap : localLeft + gap))}px`;
-              tip.style.top = `${Math.max(0, localTop - 12)}px`;
+              showCell(u, left, top);
+            },
+            ready: (u) => {
+              u.over.addEventListener("click", () => {
+                const left = u.cursor.left;
+                const top = u.cursor.top;
+                if (left == null || top == null || left < 0 || top < 0) return dismiss();
+                pinned = true;
+                tip.classList.add("pinned");
+                showCell(u, left, top);
+              });
             },
           },
         },
@@ -181,9 +203,28 @@ export default function HeatmapPlot(props: {
 
   createEffect(on([() => props.heat, resolved], () => build(), { defer: true }));
 
-  onCleanup(() => {
-    up?.destroy();
-    up = undefined;
+  onMount(() => {
+    build();
+    const ro = new ResizeObserver(() => {
+      const w = host.clientWidth;
+      if (up && w > 0) up.setSize({ width: w, height: props.height ?? 170 });
+    });
+    ro.observe(host);
+    const onDown = (e: PointerEvent) => {
+      if (pinned && e.target instanceof Node && !tip.contains(e.target) && !(up?.over.contains(e.target) ?? false)) dismiss();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && pinned) dismiss();
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("keydown", onKey);
+    onCleanup(() => {
+      ro.disconnect();
+      document.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("keydown", onKey);
+      up?.destroy();
+      up = undefined;
+    });
   });
 
   return (
