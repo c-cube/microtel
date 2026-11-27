@@ -491,6 +491,9 @@ export default function Plot(props: PlotProps) {
       if (pinned()) clampTip();
     });
     ro.observe(host);
+    createEffect(on(() => props.height, (h) => {
+      if (up && host.clientWidth > 0) up.setSize({ width: host.clientWidth, height: h ?? 380 });
+    }, { defer: true }));
     onCleanup(() => {
       ro.disconnect();
       tip.removeEventListener("mouseenter", onTipEnter);

@@ -20,6 +20,57 @@ const formatter = (name: string) => {
   return (v: number) => fmtCount(v);
 };
 
+// Cumulative counter -> per-minute rate between consecutive non-null points.
+// A decrease means the counter reset; that point has no rate.
+function toRate(t: number[], y: (number | null)[]): (number | null)[] {
+  const out: (number | null)[] = new Array(y.length).fill(null);
+  let prev = -1;
+  for (let i = 0; i < y.length; i++) {
+    const v = y[i];
+    if (v == null) continue;
+    if (prev >= 0) {
+      const d = v - (y[prev] as number);
+      const mins = (t[i] - t[prev]) / 60_000;
+      if (d >= 0 && mins > 0) out[i] = d / mins;
+    }
+    prev = i;
+  }
+  return out;
+}
+
+const MIN_H = 120;
+const MAX_H = 900;
+
+// Bottom-right grab handle: drag to change height (px) and column span.
+function ResizeHandle(props: { height: number; setHeight: (h: number) => void; setSpan: (n: number) => void }) {
+  const onDown = (e: PointerEvent) => {
+    const handle = e.currentTarget as HTMLElement;
+    const card = handle.parentElement as HTMLElement;
+    const grid = card.parentElement as HTMLElement;
+    const gap = parseFloat(getComputedStyle(grid).columnGap) || 0;
+    const startW = card.getBoundingClientRect().width;
+    const startSpan = Number(card.dataset.span ?? 1);
+    const unit = (startW + gap) / startSpan;
+    const cols = Math.max(1, Math.round((grid.clientWidth + gap) / unit));
+    const x0 = e.clientX, y0 = e.clientY, h0 = props.height;
+    handle.setPointerCapture(e.pointerId);
+    e.preventDefault();
+    const move = (ev: PointerEvent) => {
+      props.setHeight(Math.min(MAX_H, Math.max(MIN_H, Math.round(h0 + ev.clientY - y0))));
+      props.setSpan(Math.min(cols, Math.max(1, Math.round((startW + ev.clientX - x0 + gap) / unit))));
+    };
+    const up = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      handle.removeEventListener("pointercancel", up);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+    handle.addEventListener("pointercancel", up);
+  };
+  return <div class="rz" title="drag to resize" onPointerDown={onDown} />;
+}
+
 const isHistogram = (kind: string) => kind === "histogram" || kind === "exponential_histogram";
 
 function HeatmapCard(props: { name: string; from: number; to: number; svcs: string[]; tick: number; fmt: (v: number) => string }) {
@@ -33,9 +84,11 @@ function HeatmapCard(props: { name: string; from: number; to: number; svcs: stri
   createEffect(on(() => props.tick, () => refetch(), { defer: true }));
 
   const empty = () => !heatRes.loading && !((heat()?.bounds?.length ?? 0) > 0);
+  const [height, setHeight] = createSignal(170);
+  const [span, setSpan] = createSignal(1);
 
   return (
-    <section class="card mcard">
+    <section class="card mcard" data-span={span()} style={{ "grid-column": `span ${span()}` }}>
       <div class="card-head">
         <span class="card-title">{props.name}</span>
         <span class="card-sub">
@@ -44,8 +97,9 @@ function HeatmapCard(props: { name: string; from: number; to: number; svcs: stri
         </span>
       </div>
       <Show when={!empty()} fallback={<Show when={heatRes.error} fallback={<Show when={!heatRes.loading}><div class="empty">no histograms in range</div></Show>}><ErrorNote error={heatRes.error} retry={refetch} /></Show>}>
-        <HeatmapPlot heat={heat()!} fmt={props.fmt} height={170} sync="metrics" />
+        <HeatmapPlot heat={heat()!} fmt={props.fmt} height={height()} sync="metrics" />
       </Show>
+      <ResizeHandle height={height()} setHeight={setHeight} setSpan={setSpan} />
     </section>
   );
 }
@@ -66,25 +120,35 @@ function MetricCard(props: { name: string; kind: string; from: number; to: numbe
     const name = service && service !== "unknown" ? service : "unknown service";
     return [name, dimensions.join(" ")].filter(Boolean).join(" · ");
   };
+  const [rate, setRate] = createSignal(false);
+  const [height, setHeight] = createSignal(170);
+  const [span, setSpan] = createSignal(1);
+  const canRate = () => props.kind === "sum";
+  const showRate = () => canRate() && rate();
   const lines = () =>
     (pts()?.lines ?? []).map((l) => ({
       label: seriesLabel(l.label, l.service),
-      values: l.y,
+      values: showRate() ? toRate(pts()?.t ?? [], l.y) : l.y,
     }));
+  const plotFmt = () => (showRate() ? (v: number) => `${fmtCount(Math.round(v * 100) / 100)}/min` : fmt());
   const empty = () => !ptsRes.loading && !ptsRes.error && lines().every((l) => l.values.every((v) => v == null));
 
   return (
-    <section class="card mcard">
+    <section class="card mcard" data-span={span()} style={{ "grid-column": `span ${span()}` }}>
       <div class="card-head">
         <span class="card-title">{props.name}</span>
         <span class="card-sub">
+          <Show when={canRate()}>
+            <button class={`rate-btn ${rate() ? "on" : ""}`} onClick={() => setRate(!rate())} title="show per-minute rate instead of the running total">rate/min</button>{" "}
+          </Show>
           {lines().length} series
           <Show when={pts()?.truncated}> · capped</Show>
         </span>
       </div>
       <Show when={!empty()} fallback={<Show when={ptsRes.error} fallback={<Show when={!ptsRes.loading}><div class="empty">no points in range</div></Show>}><ErrorNote error={ptsRes.error} retry={refetch} /></Show>}>
-        <Plot t={pts()?.t ?? []} series={lines()} fmt={fmt()} height={170} sync="metrics" />
+        <Plot t={pts()?.t ?? []} series={lines()} fmt={plotFmt()} height={height()} sync="metrics" />
       </Show>
+      <ResizeHandle height={height()} setHeight={setHeight} setSpan={setSpan} />
     </section>
   );
 }

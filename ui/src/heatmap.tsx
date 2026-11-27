@@ -210,6 +210,9 @@ export default function HeatmapPlot(props: {
       if (up && w > 0) up.setSize({ width: w, height: props.height ?? 170 });
     });
     ro.observe(host);
+    createEffect(on(() => props.height, (h) => {
+      if (up && host.clientWidth > 0) up.setSize({ width: host.clientWidth, height: h ?? 170 });
+    }, { defer: true }));
     const onDown = (e: PointerEvent) => {
       if (pinned && e.target instanceof Node && !tip.contains(e.target) && !(up?.over.contains(e.target) ?? false)) dismiss();
     };
