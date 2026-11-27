@@ -177,7 +177,7 @@ export default function HeatmapPlot(props: {
               if (pinned) return;
               const left = u.cursor.left;
               const top = u.cursor.top;
-              if (left == null || top == null || left < 0 || top < 0 || top > u.over.clientHeight) {
+              if (left == null || top == null || left < 0 || top < 0 || (props.sync && !u.over.matches(":hover"))) {
                 if (tip.style.display !== "none") tip.style.display = "none";
                 return;
               }

@@ -361,6 +361,12 @@ export default function Plot(props: PlotProps) {
                 hideTipSoon();
                 return;
               }
+              // Synced charts get every cursor move too; building a tooltip in
+              // each one forces a layout per chart, so only the hovered one does.
+              if (props.sync && !u.over.matches(":hover")) {
+                if (tip.style.display !== "none") tip.style.display = "none";
+                return;
+              }
               const time = escapeHtml(fmtWhen(u.data[0][idx] as number));
               if (props.bars) {
                 const segment = segmentAt(u, idx, u.cursor.top ?? -1);

@@ -34,7 +34,8 @@ Chart pages: stacked span histogram with group-by, service filters and exemplar
 trace links; metric lines on a shared bucket grid. Clicking a bar copies the
 exemplar trace id and offers a link into the waterfall. `/trace/<id>?at=<ms>`
 shows the flat trace as a waterfall with per-span attributes. `from`/`to`/
-`svcs`/`refresh`/`group`/`metric` live in the URL.
+`svcs`/`refresh`/`group`/`metric`/`unit` live in the URL. `unit` picks how
+all counters are plotted: `min` (rate/min, default), `sec` or `value`.
 
     pnpm --dir ui install        # once
     pnpm --dir ui build          # required before cargo build (placeholder 503 otherwise)

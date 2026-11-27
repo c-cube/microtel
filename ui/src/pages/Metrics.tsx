@@ -20,9 +20,19 @@ const formatter = (name: string) => {
   return (v: number) => fmtCount(v);
 };
 
-// Cumulative counter -> per-minute rate between consecutive non-null points.
+// How cumulative counters ("sum" metrics) are plotted, dashboard-wide.
+const UNITS = {
+  min: { label: "rate/min", perMs: 60_000, suffix: "/min" },
+  sec: { label: "rate/s", perMs: 1_000, suffix: "/s" },
+  value: { label: "value", perMs: 0, suffix: "" },
+};
+type Unit = keyof typeof UNITS;
+const DEFAULT_UNIT: Unit = "min";
+const unitParam = (raw: unknown): Unit => (raw === "sec" || raw === "value" ? raw : DEFAULT_UNIT);
+
+// Cumulative counter -> rate per `perMs` between consecutive non-null points.
 // A decrease means the counter reset; that point has no rate.
-function toRate(t: number[], y: (number | null)[]): (number | null)[] {
+function toRate(t: number[], y: (number | null)[], perMs: number): (number | null)[] {
   const out: (number | null)[] = new Array(y.length).fill(null);
   let prev = -1;
   for (let i = 0; i < y.length; i++) {
@@ -30,8 +40,8 @@ function toRate(t: number[], y: (number | null)[]): (number | null)[] {
     if (v == null) continue;
     if (prev >= 0) {
       const d = v - (y[prev] as number);
-      const mins = (t[i] - t[prev]) / 60_000;
-      if (d >= 0 && mins > 0) out[i] = d / mins;
+      const dt = (t[i] - t[prev]) / perMs;
+      if (d >= 0 && dt > 0) out[i] = d / dt;
     }
     prev = i;
   }
@@ -104,7 +114,7 @@ function HeatmapCard(props: { name: string; from: number; to: number; svcs: stri
   );
 }
 
-function MetricCard(props: { name: string; kind: string; from: number; to: number; svcs: string[]; tick: number }) {
+function MetricCard(props: { name: string; kind: string; unit: Unit; from: number; to: number; svcs: string[]; tick: number }) {
   const fmt = () => formatter(props.name);
   const query = createMemo(() => {
     const q = new URLSearchParams({ name: props.name, from: String(props.from), to: String(props.to) });
@@ -120,17 +130,21 @@ function MetricCard(props: { name: string; kind: string; from: number; to: numbe
     const name = service && service !== "unknown" ? service : "unknown service";
     return [name, dimensions.join(" ")].filter(Boolean).join(" · ");
   };
-  const [rate, setRate] = createSignal(false);
   const [height, setHeight] = createSignal(170);
   const [span, setSpan] = createSignal(1);
-  const canRate = () => props.kind === "sum";
-  const showRate = () => canRate() && rate();
-  const lines = () =>
-    (pts()?.lines ?? []).map((l) => ({
+  const rate = () => (props.kind === "sum" && props.unit !== "value" ? UNITS[props.unit] : undefined);
+  // memoized: Plot reads its series many times per render
+  const lines = createMemo(() => {
+    const r = rate();
+    return (pts()?.lines ?? []).map((l) => ({
       label: seriesLabel(l.label, l.service),
-      values: showRate() ? toRate(pts()?.t ?? [], l.y) : l.y,
+      values: r ? toRate(pts()?.t ?? [], l.y, r.perMs) : l.y,
     }));
-  const plotFmt = () => (showRate() ? (v: number) => `${fmtCount(Math.round(v * 100) / 100)}/min` : fmt());
+  });
+  const plotFmt = () => {
+    const r = rate();
+    return r ? (v: number) => `${fmtCount(Number(v.toPrecision(3)))}${r.suffix}` : fmt();
+  };
   const empty = () => !ptsRes.loading && !ptsRes.error && lines().every((l) => l.values.every((v) => v == null));
 
   return (
@@ -138,9 +152,6 @@ function MetricCard(props: { name: string; kind: string; from: number; to: numbe
       <div class="card-head">
         <span class="card-title">{props.name}</span>
         <span class="card-sub">
-          <Show when={canRate()}>
-            <button class={`rate-btn ${rate() ? "on" : ""}`} onClick={() => setRate(!rate())} title="show per-minute rate instead of the running total">rate/min</button>{" "}
-          </Show>
           {lines().length} series
           <Show when={pts()?.truncated}> · capped</Show>
         </span>
@@ -164,20 +175,22 @@ export default function Metrics() {
 
   const [allSeriesRes] = createResource(fetchSeries);
   const allSeries = safe(allSeriesRes);
-  const allNames = () => [...new Set((allSeries() ?? []).map((s) => s.name))].sort();
-  const names = () => selectedNames().length
-    ? allNames().filter((name) => selectedNames().includes(name))
-    : allNames();
+  const allNames = createMemo(() => [...new Set((allSeries() ?? []).map((s) => s.name))].sort());
+  const names = createMemo(() => {
+    const selected = selectedNames();
+    return selected.length ? allNames().filter((name) => selected.includes(name)) : allNames();
+  });
   const kindOf = (name: string) =>
     (allSeries() ?? []).find((s) => s.name === name)?.kind ?? "gauge";
-  const services = () =>
-    [...new Set((allSeries() ?? []).map((s) => s.service).filter((s): s is string => Boolean(s)))].sort();
+  const services = createMemo(() =>
+    [...new Set((allSeries() ?? []).map((s) => s.service).filter((s): s is string => Boolean(s)))].sort(),
+  );
 
   createEffect(() => {
     if (!params.from || !params.to) setParams({ from: fromMs(), to: toMs(), rf: rf() }, { replace: true });
   });
 
-  return <MetricsBody names={names()} allNames={allNames()} services={services()} selectedNames={selectedNames()} fromMs={fromMs()} toMs={toMs()} svcs={svcs()} rf={rf()} kindOf={kindOf} setParams={setParams} />;
+  return <MetricsBody names={names()} allNames={allNames()} services={services()} selectedNames={selectedNames()} fromMs={fromMs()} toMs={toMs()} svcs={svcs()} rf={rf()} unit={unitParam(params.unit)} kindOf={kindOf} setParams={setParams} />;
 }
 
 function MetricsBody(props: {
@@ -189,6 +202,7 @@ function MetricsBody(props: {
   toMs: number;
   svcs: string[];
   rf: number;
+  unit: Unit;
   kindOf: (name: string) => string;
   setParams: ReturnType<typeof useSearchParams>[1];
 }) {
@@ -246,6 +260,15 @@ function MetricsBody(props: {
         >
           <For each={REFRESH}>{(r) => <option value={r[1]}>refresh {r[0]}</option>}</For>
         </select>
+        <select
+          class="ctl"
+          value={props.unit}
+          aria-label="Counter display"
+          title="how counters are plotted"
+          onChange={(e) => props.setParams({ unit: e.currentTarget.value }, { replace: true })}
+        >
+          <For each={Object.entries(UNITS)}>{([key, u]) => <option value={key} selected={key === props.unit}>{u.label}</option>}</For>
+        </select>
         <span class="lbl">{props.names.length} metrics</span>
         <select class="ctl" value="" aria-label="Add metric filter" onChange={(e) => { addName(e.currentTarget.value); e.currentTarget.value = ""; }}>
           <option value="">filter metric…</option>
@@ -268,7 +291,7 @@ function MetricsBody(props: {
           <For each={props.names}>
             {(n) => (
               <Lazy>
-                <Show when={!isHistogram(props.kindOf(n))} fallback={<HeatmapCard name={n} from={props.fromMs} to={props.toMs} svcs={props.svcs} tick={tick()} fmt={formatter(n)} />}><MetricCard name={n} kind={props.kindOf(n)} from={props.fromMs} to={props.toMs} svcs={props.svcs} tick={tick()} /></Show>
+                <Show when={!isHistogram(props.kindOf(n))} fallback={<HeatmapCard name={n} from={props.fromMs} to={props.toMs} svcs={props.svcs} tick={tick()} fmt={formatter(n)} />}><MetricCard name={n} kind={props.kindOf(n)} unit={props.unit} from={props.fromMs} to={props.toMs} svcs={props.svcs} tick={tick()} /></Show>
               </Lazy>
             )}
           </For>
